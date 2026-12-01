@@ -120,6 +120,7 @@
 	let ready = $state(false);
 	let draft = $state<Draft>(emptyDraft());
 	let view = $state<'edit' | 'review' | 'done' | 'activity'>('edit');
+	let dropping = $state(false);
 	let busy = $state<'' | 'capture' | 'send'>('');
 	let error = $state('');
 	let message = $state('');
@@ -339,19 +340,22 @@
 		return !error;
 	}
 
-	async function addImage(take: () => Promise<Shot>, failed: string) {
-		if (busy || !roomForImage()) return;
+	async function addImage(take: () => Promise<Shot>, failed: string): Promise<boolean> {
+		if (busy || !roomForImage()) return false;
 		busy = 'capture';
+		let added = false;
 		try {
 			const id = uid();
 			const attachment = attach(await take());
 			draft.items.push({ id, type: 'screenshot', url: location.href, comment: '', attachment });
 			void focusItem(id);
+			added = true;
 		} catch (err) {
 			console.warn('[hmm] image failed', err);
 			error = failed;
 		}
 		busy = '';
+		return added;
 	}
 
 	function addShot() {
@@ -359,8 +363,32 @@
 		if (exclude) void addImage(() => capture(window, null, exclude), L.shotFailed);
 	}
 
-	function addFile([file]: File[]) {
-		if (file) void addImage(() => fromFile(file), L.uploadFailed);
+	async function addFiles(files: File[]) {
+		for (const file of files) {
+			if (!(await addImage(() => fromFile(file), L.uploadFailed))) return;
+		}
+	}
+
+	const carriesFiles = (event: DragEvent) => !!event.dataTransfer?.types.includes('Files');
+
+	function onDragOver(event: DragEvent) {
+		if (!carriesFiles(event)) return;
+		event.preventDefault();
+		const accepted = view === 'edit' && !busy;
+		if (event.dataTransfer) event.dataTransfer.dropEffect = accepted ? 'copy' : 'none';
+		dropping = accepted;
+	}
+
+	function onDragLeave(event: DragEvent) {
+		const to = event.relatedTarget;
+		if (!(to instanceof Node && panelEl?.contains(to))) dropping = false;
+	}
+
+	function onDrop(event: DragEvent) {
+		if (!carriesFiles(event)) return;
+		event.preventDefault();
+		dropping = false;
+		if (view === 'edit') void addFiles([...(event.dataTransfer?.files ?? [])]);
 	}
 
 	async function build(): Promise<Envelope | null> {
@@ -701,7 +729,12 @@
 			<div
 				class="panel"
 				class:placed={spot !== null}
+				class:dropping
 				bind:this={panelEl}
+				role="presentation"
+				ondragover={onDragOver}
+				ondragleave={onDragLeave}
+				ondrop={onDrop}
 				style:left={spot ? `${spot.left}px` : undefined}
 				style:top={spot ? `${spot.top}px` : undefined}
 			>
@@ -716,7 +749,10 @@
 				>
 					<header class="head">
 						<Stack gap="var(--sp-1)">
-							<Heading level={2} size="lg" id={ids.title}>{L.title}</Heading>
+							<Cluster gap="var(--sp-2)" align="baseline">
+								<Heading level={2} size="lg" id={ids.title}>{L.title}</Heading>
+								<Text tone="muted" size="xs" mono data-id="version">hmm {VERSION}</Text>
+							</Cluster>
 							{#if view !== 'done'}
 								<Text as="p" tone="muted" data-id="subtitle">
 									{view === 'review'
@@ -935,6 +971,7 @@
 							{/each}
 							<Stack gap="var(--sp-2)" role="group" aria-labelledby={ids.attach}>
 								<Text tone="muted" size="sm" id={ids.attach}>{L.attach}</Text>
+								<Text tone="muted" size="xs" data-id="drop-hint">{L.dropHint}</Text>
 								<div class="attach">
 									<Button data-id="pick" glyph={pointerGlyph} disabled={!!busy} onclick={beginPick}>
 										{L.pick}
@@ -952,8 +989,9 @@
 											icon="image"
 											label={L.upload}
 											accept="image/*"
+											multiple
 											disabled={!!busy}
-											onfiles={addFile}
+											onfiles={addFiles}
 										/>
 									</span>
 								</div>
@@ -1115,6 +1153,10 @@
 	}
 	.upload {
 		display: contents;
+	}
+	.dropping :global([data-id='panel']) {
+		outline: 2px dashed var(--accent);
+		outline-offset: -2px;
 	}
 	.shot {
 		display: block;
