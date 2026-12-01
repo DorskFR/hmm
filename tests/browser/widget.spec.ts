@@ -1,5 +1,6 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
 import type { Envelope } from '../../src/envelope.ts';
+import { VERSION } from '../../src/version.ts';
 
 const part = (page: Page, id: string) => page.locator(`[data-hmm] [data-id="${id}"]`);
 const received = async (request: APIRequestContext): Promise<Envelope[]> =>
@@ -205,6 +206,59 @@ test('an image file from the device is attached as a PNG that fits the limits', 
 	const [report] = await received(request);
 	expect(report?.items[0]).toMatchObject({ type: 'screenshot' });
 	expect(report?.attachments[0]).toMatchObject({ mime: 'image/png', width: 1600, height: 500 });
+});
+
+test('the panel shows the installed hmm version', async ({ page }) => {
+	await page.goto('/');
+	await part(page, 'launcher').click();
+	await expect(part(page, 'version')).toHaveText(`hmm ${VERSION}`);
+});
+
+async function dropFiles(page: Page, files: { name: string; type: string; png: boolean }[]) {
+	const transfer = await page.evaluateHandle(async (list) => {
+		const data = new DataTransfer();
+		for (const file of list) {
+			let body: Blob = new Blob(['not an image'], { type: file.type });
+			if (file.png) {
+				const canvas = document.createElement('canvas');
+				canvas.width = 40;
+				canvas.height = 20;
+				const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/png'));
+				if (blob) body = blob;
+			}
+			data.items.add(new File([body], file.name, { type: file.type }));
+		}
+		return data;
+	}, files);
+	const panel = part(page, 'panel');
+	await panel.dispatchEvent('dragenter', { dataTransfer: transfer });
+	await panel.dispatchEvent('dragover', { dataTransfer: transfer });
+	await panel.dispatchEvent('drop', { dataTransfer: transfer });
+}
+
+test('images dropped on the panel are attached, other files are refused', async ({
+	page,
+	request,
+}) => {
+	await page.goto('/');
+	await part(page, 'launcher').click();
+	await expect(part(page, 'drop-hint')).toBeVisible();
+
+	await dropFiles(page, [
+		{ name: 'a.png', type: 'image/png', png: true },
+		{ name: 'b.png', type: 'image/png', png: true },
+	]);
+	await expect(part(page, 'item').locator('img')).toHaveCount(2);
+
+	await dropFiles(page, [{ name: 'notes.txt', type: 'text/plain', png: false }]);
+	await expect(part(page, 'error')).toHaveText('This image could not be read.');
+	await expect(part(page, 'item')).toHaveCount(2);
+
+	await sendDraft(page);
+	await expect(part(page, 'message')).toBeVisible();
+	const [report] = await received(request);
+	expect(report?.attachments).toHaveLength(2);
+	expect(report?.attachments[0]).toMatchObject({ mime: 'image/png', width: 40, height: 20 });
 });
 
 test('items and their images can be removed, and the draft discarded', async ({
