@@ -118,6 +118,20 @@ export function placementFor(launcher: Resolved, from: Box): Placement {
 	return { mode: 'stack', from, h: align, v: 'center', flip: side === 'top' ? 'after' : 'before' };
 }
 
+export function shiftPlacement(placement: Placement, x: number, y: number): Placement {
+	if (placement.mode === 'corner') return placement;
+	const { from } = placement;
+	return {
+		...placement,
+		from: {
+			left: from.left - x,
+			right: from.right - x,
+			top: from.top - y,
+			bottom: from.bottom - y,
+		},
+	};
+}
+
 function split(anchor: Anchor): [Align, Align] {
 	const v: Align = anchor.startsWith('top')
 		? 'start'

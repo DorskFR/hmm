@@ -41,6 +41,7 @@
 		type Placement,
 		panelOrigin,
 		placementFor,
+		shiftPlacement,
 		resolveLauncher,
 		type Spot,
 	} from './launcher.ts';
@@ -530,21 +531,37 @@
 		return { mode: 'corner', corner: at ?? (position === 'bottom-left' ? 'bottom-left' : 'bottom-right') };
 	}
 
+	/** The part of the page on screen: a soft keyboard shrinks the visual viewport, not the layout one. */
+	function visibleArea() {
+		const vv = globalThis.visualViewport;
+		if (!vv || Math.abs(vv.scale - 1) > 0.01) return { left: 0, top: 0, width: innerWidth, height: innerHeight };
+		return { left: vv.offsetLeft, top: vv.offsetTop, width: vv.width, height: vv.height };
+	}
+
 	function place() {
 		if (!panelEl) return;
+		const area = visibleArea();
 		panelEl.style.maxHeight = '';
+		panelEl.style.setProperty('--room', `${area.height}px`);
+		if (area.top + area.height < innerHeight - 1) panelEl.style.setProperty('--inset-bottom', '0px');
+		else panelEl.style.removeProperty('--inset-bottom');
 		const { width, height } = panelEl.getBoundingClientRect();
 		const bottom = Number.parseFloat(getComputedStyle(panelEl).scrollMarginBottom) || 0;
-		const viewport = { width: innerWidth, height: innerHeight - bottom };
 		const { maxHeight, ...origin } = panelOrigin(
-			placement(),
+			shiftPlacement(placement(), area.left, area.top),
 			{ width, height },
-			viewport,
+			{ width: area.width, height: area.height - bottom },
 			EDGE_MARGIN,
 			EDGE_MARGIN / 2,
 		);
 		panelEl.style.maxHeight = maxHeight === undefined ? '' : `${maxHeight}px`;
-		spot = origin;
+		spot = { left: origin.left + area.left, top: origin.top + area.top };
+	}
+
+	function revealFocus() {
+		const focused = document.activeElement;
+		if (focused instanceof HTMLElement && panelEl?.contains(focused) && focused.matches('textarea, input'))
+			focused.scrollIntoView({ block: 'nearest' });
 	}
 
 	export function isOpen() {
@@ -618,9 +635,23 @@
 		const observer = new ResizeObserver(place);
 		observer.observe(panelEl);
 		addEventListener('resize', place);
+		const vv = globalThis.visualViewport;
+		let pending = 0;
+		const follow = () => {
+			cancelAnimationFrame(pending);
+			pending = requestAnimationFrame(() => {
+				place();
+				revealFocus();
+			});
+		};
+		vv?.addEventListener('resize', follow);
+		vv?.addEventListener('scroll', follow);
 		return () => {
 			observer.disconnect();
 			removeEventListener('resize', place);
+			vv?.removeEventListener('resize', follow);
+			vv?.removeEventListener('scroll', follow);
+			cancelAnimationFrame(pending);
 		};
 	});
 
@@ -1088,7 +1119,7 @@
 		width: 30rem;
 		max-width: calc(100vw - 2 * var(--sp-4));
 		--inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--hmm-inset-bottom, 0px));
-		max-height: min(42rem, calc(100dvh - 2 * var(--sp-4) - var(--inset-bottom)));
+		max-height: min(42rem, calc(var(--room, 100dvh) - 2 * var(--sp-4) - var(--inset-bottom)));
 		scroll-margin-bottom: var(--inset-bottom);
 		border-radius: var(--r-lg);
 		box-shadow: var(--shadow-lg);
