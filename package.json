@@ -1,7 +1,7 @@
 {
 	"name": "@dorsk/hmm",
-	"version": "0.11.1",
-	"description": "Feedback panel for Svelte apps built on tsumikit: select an element, comment, attach a screenshot, review what will be sent, and post it to your own endpoint.",
+	"version": "0.11.2",
+	"description": "Feedback panel for Svelte 5 apps built on tsumikit: pick an element, comment, attach a screenshot, review, send.",
 	"type": "module",
 	"license": "MIT",
 	"author": "Dorsk <dorsk.dev@gmail.com>",
@@ -55,7 +55,6 @@
 		"demo": "npm run build && node demo/serve.mjs 4188",
 		"test": "npm run build && playwright test",
 		"test:unit": "playwright test --project unit",
-		"prepare": "lefthook install || true",
 		"prepublishOnly": "npm run build"
 	},
 	"dependencies": {
@@ -67,16 +66,15 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.5.12",
-		"@dorsk/tsumikit": "^0.94.2",
+		"@dorsk/tsumikit": "^0.101.0",
 		"@playwright/test": "^1.64.1",
 		"@sveltejs/package": "^3.0.2",
 		"@types/node": "^26.4.1",
 		"ajv": "^8.17.1",
 		"esbuild": "^0.28.2",
 		"esbuild-svelte": "^0.9.5",
-		"lefthook": "^2.1.12",
 		"publint": "^0.3.25",
-		"svelte": "^5.57.3",
+		"svelte": "^5.60.2",
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3"
 	},
