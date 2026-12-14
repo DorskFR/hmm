@@ -50,7 +50,7 @@
 	import { loadSpot, saveSpot, spotKey } from './placement-store.ts';
 	import { elementAt } from './picker.ts';
 	import { redactEnvelope } from './redact.ts';
-	import { capture, fromFile, type Shot } from './shot.ts';
+	import { capture, fromFile, preload, type Shot } from './shot.ts';
 	import {
 		BACKOFF_CAP,
 		discard as discardPending,
@@ -114,6 +114,7 @@
 	let spot = $state<{ left: number; top: number } | null>(null);
 	let opener: HTMLElement | null = null;
 	const EDGE_MARGIN = 16;
+	const AUTO_CLOSE_MS = 3000;
 	let session: Storage | null = null;
 	let local: Storage | null = null;
 	let frame = 0;
@@ -126,6 +127,7 @@
 	let error = $state('');
 	let message = $state('');
 	let delivered = $state(true);
+	let holding = $state(false);
 	let pending = $state.raw<Envelope | null>(null);
 	let picking = $state(false);
 	let outline = $state.raw<DOMRect | null>(null);
@@ -446,6 +448,7 @@
 		draft = emptyDraft();
 		delivered = sent;
 		message = sent ? L.sent : L.queued;
+		holding = false;
 		view = 'done';
 	}
 
@@ -495,10 +498,14 @@
 	}
 
 	export function hide() {
+		close(true);
+	}
+
+	function close(refocus: boolean) {
 		open = false;
 		const back = opener?.isConnected ? opener : part('[data-id="launcher"]');
 		opener = null;
-		void tick().then(() => back?.focus());
+		if (refocus) void tick().then(() => back?.focus());
 	}
 
 	const PLACES: Record<Anchor, keyof Labels> = {
@@ -580,6 +587,7 @@
 			untrack(() => {
 				const focused = document.activeElement;
 				if (!opener && focused instanceof HTMLElement && !host?.contains(focused)) opener = focused;
+				preload();
 				void tick().then(() => part('[data-id="comment"]')?.focus());
 			});
 		else
@@ -607,6 +615,15 @@
 	});
 
 	$effect(placePins);
+
+	$effect(() => {
+		if (!open || view !== 'done' || !delivered || holding) return;
+		const timeout = window.setTimeout(() => {
+			const idle = !document.activeElement || document.activeElement === document.body;
+			close(idle);
+		}, AUTO_CLOSE_MS);
+		return () => clearTimeout(timeout);
+	});
 
 	$effect(() => {
 		if (host) return followModals(host);
@@ -765,6 +782,12 @@
 				role="presentation"
 				ondragover={onDragOver}
 				ondragleave={onDragLeave}
+				onpointermove={() => (holding = true)}
+				onpointerleave={() => (holding = panelEl?.contains(document.activeElement) ?? false)}
+				onfocusin={() => (holding = true)}
+				onfocusout={(event) => {
+					if (!panelEl?.contains(event.relatedTarget as Node | null)) holding = false;
+				}}
 				ondrop={onDrop}
 				style:left={spot ? `${spot.left}px` : undefined}
 				style:top={spot ? `${spot.top}px` : undefined}

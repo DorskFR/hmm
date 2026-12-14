@@ -166,6 +166,67 @@ test('a viewport screenshot is attached at the viewport size', async ({ page, re
 	expect(report?.attachments[0]).toMatchObject({ mime: 'image/png', width: 1280, height: 800 });
 });
 
+async function shotPixels(page: Page, points: [number, number][]) {
+	const src = await page.locator('[data-hmm] img.shot').first().getAttribute('src');
+	return page.evaluate(
+		async ([src, points]) => {
+			const img = new Image();
+			img.src = src ?? '';
+			await img.decode();
+			const canvas = document.createElement('canvas');
+			canvas.width = img.width;
+			canvas.height = img.height;
+			const g = canvas.getContext('2d');
+			g?.drawImage(img, 0, 0);
+			return points.map(([x, y]) => [...(g?.getImageData(x, y, 1, 1).data ?? [])].slice(0, 3));
+		},
+		[src, points] as const,
+	);
+}
+
+test('a viewport screenshot of a scrolled page shows what is on screen', async ({ page }) => {
+	await page.goto('/');
+	await page.evaluate(() => {
+		const blocks = ['red', 'lime', 'blue'].map((color) => {
+			const block = document.body.appendChild(document.createElement('div'));
+			block.style.cssText = `height: 1500px; background: ${color}`;
+			return block;
+		});
+		const badge = document.body.firstElementChild?.appendChild(document.createElement('div'));
+		if (badge)
+			badge.style.cssText =
+				'position: fixed; left: 0; top: 0; width: 60px; height: 60px; background: black';
+		window.scrollTo(0, (blocks[1]?.offsetTop ?? 0) + 300);
+	});
+	await part(page, 'launcher').click();
+	await part(page, 'shot').click();
+	await expect(part(page, 'item-label')).toHaveText('Screenshot');
+
+	const [badge, middle] = await shotPixels(page, [
+		[30, 30],
+		[640, 400],
+	]);
+	expect(badge).toEqual([0, 0, 0]);
+	expect(middle).toEqual([0, 255, 0]);
+});
+
+test('a viewport screenshot of a long page is quick', async ({ page }) => {
+	await page.goto('/');
+	await page.evaluate(() => {
+		const list = document.body.appendChild(document.createElement('section'));
+		for (let i = 0; i < 3000; i++) {
+			const row = list.appendChild(document.createElement('div'));
+			row.style.cssText = 'display: flex; gap: 4px; padding: 4px; border: 1px solid #ccc';
+			row.innerHTML = `<b>Row ${i}</b><span>lorem ipsum ${i}</span><em>dolor</em>`;
+		}
+	});
+	await part(page, 'launcher').click();
+	const started = Date.now();
+	await part(page, 'shot').click();
+	await expect(part(page, 'item-label')).toHaveText('Screenshot', { timeout: 30_000 });
+	expect(Date.now() - started).toBeLessThan(3_000);
+});
+
 test('an image file from the device is attached as a PNG that fits the limits', async ({
 	page,
 	request,
@@ -724,3 +785,77 @@ test('the French labels render the panel in French', async ({ page }) => {
 	await expect(part(page, 'panel').locator('h2')).toHaveText('Envoyer un retour');
 	await expect(part(page, 'review')).toHaveText('Vérifier');
 });
+
+test('the done view closes by itself once the report is delivered', async ({ page }) => {
+	await page.clock.install();
+	await page.goto('/');
+	await part(page, 'launcher').click();
+	await part(page, 'comment').fill('closes by itself');
+	await sendDraft(page);
+	await expect(part(page, 'result')).toContainText('Thanks!');
+
+	await page.clock.runFor(2_500);
+	await expect(part(page, 'panel')).toBeVisible();
+	await page.clock.runFor(1_000);
+	await expect(part(page, 'panel')).toBeHidden();
+	await expect(part(page, 'launcher')).toBeFocused();
+});
+
+test('a queued report keeps the done view open', async ({ page, request }) => {
+	await page.clock.install();
+	await page.goto('/');
+	await request.get('/__fail?n=1');
+	await part(page, 'launcher').click();
+	await part(page, 'comment').fill('stays open');
+	await sendDraft(page);
+	await expect(part(page, 'result')).toContainText('Saved for later');
+
+	await page.clock.runFor(10_000);
+	await expect(part(page, 'result')).toBeVisible();
+});
+
+test('pointing at or focusing the done view holds it open', async ({ page }) => {
+	await page.clock.install();
+	await page.goto('/');
+	await part(page, 'launcher').click();
+	await part(page, 'comment').fill('hold on');
+	await sendDraft(page);
+	await expect(part(page, 'result')).toContainText('Thanks!');
+
+	const box = await part(page, 'result').boundingBox();
+	if (!box) throw new Error('the done view is not visible');
+	await page.mouse.move(box.x + 10, box.y + 10);
+	await page.clock.runFor(10_000);
+	await expect(part(page, 'result')).toBeVisible();
+
+	await part(page, 'done').focus();
+	await page.mouse.move(1, 1);
+	await page.clock.runFor(10_000);
+	await expect(part(page, 'result')).toBeVisible();
+
+	await page.locator('#buy').focus();
+	await page.clock.runFor(3_500);
+	await expect(part(page, 'panel')).toBeHidden();
+	await expect(page.locator('#buy')).toBeFocused();
+});
+
+for (const fx of ['label', 'none']) {
+	test(`the details textarea stays inside its field (focus effect ${fx})`, async ({ page }) => {
+		await page.goto('/');
+		await page.evaluate((fx) => {
+			document.documentElement.dataset.fxFocus = fx;
+		}, fx);
+		await part(page, 'launcher').click();
+		await part(page, 'comment').focus();
+		const boxes = await part(page, 'comment').evaluate((textarea) => {
+			const field = textarea.closest('[data-tsu="Field"]');
+			const next = field?.nextElementSibling;
+			if (!field || !next) throw new Error('the details field is not followed by a row');
+			const r = (el: Element) => el.getBoundingClientRect();
+			return { field: r(field).toJSON(), textarea: r(textarea).toJSON(), next: r(next).toJSON() };
+		});
+		expect(boxes.textarea.top).toBeGreaterThanOrEqual(boxes.field.top);
+		expect(boxes.textarea.bottom).toBeLessThanOrEqual(boxes.field.bottom + 0.5);
+		expect(boxes.next.top).toBeGreaterThanOrEqual(boxes.field.bottom);
+	});
+}
