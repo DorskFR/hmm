@@ -7,6 +7,12 @@ const PREFIX = 'data:image/png;base64,';
 
 const CLEAR = new Set(['', 'transparent', 'rgba(0, 0, 0, 0)']);
 
+const renderer = () => import('modern-screenshot');
+
+export function preload() {
+	void renderer().catch(() => {});
+}
+
 function paintOf(win: Window, el: Element): string | null {
 	const color = win.getComputedStyle(el).backgroundColor;
 	return CLEAR.has(color) ? null : color;
@@ -23,6 +29,40 @@ function backdropOf(win: Window, target: Element): { backgroundColor?: string } 
 }
 
 /**
+ * Off-screen elements stay as empty boxes: the renderer pins each clone's computed size, so
+ * nothing visible moves. Inline and `contents` boxes have no size to pin, and SVG keeps its
+ * children for `<use>` references.
+ */
+function onScreen(win: Window, exclude: Element): (node: Node) => boolean {
+	const doc = win.document;
+	const width = win.innerWidth;
+	const height = win.innerHeight;
+	const all = new Set<Element>();
+	const open = new Set<Element>();
+	for (const el of doc.querySelectorAll('*')) {
+		all.add(el);
+		const r = el.getBoundingClientRect();
+		if (r.bottom <= 0 || r.right <= 0 || r.top >= height || r.left >= width) continue;
+		for (let up: Element | null = el; up && !open.has(up); up = up.parentElement) open.add(up);
+	}
+	const emptiable = new Map<Element, boolean>();
+	const canEmpty = (el: Element) => {
+		let known = emptiable.get(el);
+		if (known === undefined) {
+			const display = win.getComputedStyle(el).display;
+			known = !(el instanceof SVGElement) && display !== 'inline' && display !== 'contents';
+			emptiable.set(el, known);
+		}
+		return known;
+	};
+	return (node) => {
+		if (node === exclude) return false;
+		const parent = node.parentElement;
+		return !parent || !all.has(parent) || open.has(parent) || !canEmpty(parent);
+	};
+}
+
+/**
  * Rasterises the DOM, so cross-origin images without CORS, video and tainted canvases come out
  * blank. `target` null captures the visible viewport.
  */
@@ -31,47 +71,57 @@ export async function capture(
 	target: Element | null,
 	exclude: Element,
 ): Promise<Shot> {
-	const { domToPng } = await import('modern-screenshot');
+	const { domToCanvas } = await renderer();
 	const doc = win.document;
 	const size = target
 		? target.getBoundingClientRect()
 		: { width: win.innerWidth, height: win.innerHeight };
 	if (size.width < 1 || size.height < 1) throw new Error('nothing to capture');
 
-	const base = {
-		filter: (node: Node) => node !== exclude,
-		...(target
-			? backdropOf(win, target)
-			: {
-					backgroundColor: paintOf(win, doc.body) ?? '#ffffff',
-					width: size.width,
-					height: size.height,
-					style: {
-						overflow: 'hidden',
-						transform: `translate(${-win.scrollX}px, ${-win.scrollY}px)`,
-					},
-				}),
-	};
+	const options = target
+		? { filter: (node: Node) => node !== exclude, ...backdropOf(win, target) }
+		: {
+				filter: onScreen(win, exclude),
+				backgroundColor: paintOf(win, doc.body) ?? '#ffffff',
+				width: size.width,
+				height: size.height,
+				style: { marginLeft: `${-win.scrollX}px`, marginTop: `${-win.scrollY}px` },
+			};
 
-	return fit(size.width, size.height, (scale) =>
-		domToPng(target ?? doc.documentElement, { ...base, scale }),
-	);
+	let rendered: HTMLCanvasElement | null = null;
+	return fit(size.width, size.height, async (scale) => {
+		rendered ??= await domToCanvas(target ?? doc.documentElement, { ...options, scale });
+		return encode(rendered, size.width * scale, size.height * scale);
+	});
 }
 
 /** Re-encodes an image the user picked as a PNG that fits the attachment limits. */
 export async function fromFile(file: Blob): Promise<Shot> {
 	const bitmap = await createImageBitmap(file);
 	try {
-		return await fit(bitmap.width, bitmap.height, async (scale) => {
-			const canvas = document.createElement('canvas');
-			canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-			canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-			canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-			return canvas.toDataURL('image/png');
-		});
+		return await fit(bitmap.width, bitmap.height, async (scale) =>
+			encode(bitmap, bitmap.width * scale, bitmap.height * scale),
+		);
 	} finally {
 		bitmap.close();
 	}
+}
+
+function encode(
+	source: CanvasImageSource & { width: number; height: number },
+	width: number,
+	height: number,
+) {
+	const w = Math.max(1, Math.round(width));
+	const h = Math.max(1, Math.round(height));
+	if (source instanceof HTMLCanvasElement && source.width === w && source.height === h) {
+		return source.toDataURL('image/png');
+	}
+	const canvas = document.createElement('canvas');
+	canvas.width = w;
+	canvas.height = h;
+	canvas.getContext('2d')?.drawImage(source, 0, 0, w, h);
+	return canvas.toDataURL('image/png');
 }
 
 async function fit(

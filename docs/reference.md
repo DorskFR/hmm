@@ -214,6 +214,10 @@ clear. These variables can be set on `:root`, so no wrapper element is needed:
 
 `[data-hmm-launcher]` and `[data-hmm-trigger]` are there for one-off overrides.
 
+The panel uses tsumikit's class names (`.field`, `.label`, `.textarea`, …), so unscoped app rules
+on those names, such as `.field { height: 44px }`, reach it too. Scope such rules to the app's own
+markup, for example `:where(input, textarea, select).field`.
+
 `[data-hmm]` wraps the panel and the launcher. Global keyboard shortcut handlers should skip
 events from inside it, as they do for inputs:
 
@@ -323,7 +327,8 @@ x-hmm-key: <projectKey>
 <envelope>
 ```
 
-- Any `2xx` answer counts as delivered.
+- Any `2xx` answer counts as delivered. The panel then shows "Thanks!" and closes after 3 s,
+  unless the pointer moves over it or focus is inside it.
 - `408`, `429`, `5xx` and network errors are retried: the report is stored in `localStorage`
   (`hmm:outbox:<projectKey>`) with its last error and attempt count. At most five reports wait.
   They are retried on page load, every 30 s doubling up to 15 min while the page is open (or
