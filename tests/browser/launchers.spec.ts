@@ -527,6 +527,18 @@ test.describe('on a phone', () => {
 		const panel = await rect(part(page, 'panel'));
 		for (const b of [pick, shot, upload]) expect(b.right).toBeLessThanOrEqual(panel.right);
 		expect(upload.left).toBeCloseTo(pick.left, 0);
+		for (const id of ['pick', 'shot', 'upload'])
+			expect(
+				await part(page, id).evaluate((el) =>
+					[el, ...el.querySelectorAll('*')].some(
+						(e) =>
+							e.clientWidth > 1 &&
+							e.scrollWidth > e.clientWidth &&
+							getComputedStyle(e).overflowX !== 'visible',
+					),
+				),
+				`${id} label is cut`,
+			).toBe(false);
 	});
 
 	test('the subtitle and the details label keep their spacing', async ({ page }) => {
