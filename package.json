@@ -1,6 +1,6 @@
 {
 	"name": "@dorsk/hmm",
-	"version": "0.14.0",
+	"version": "0.15.0",
 	"description": "Feedback panel for Svelte 5 apps built on tsumikit: pick an element, comment, attach a screenshot, review, send.",
 	"type": "module",
 	"license": "MIT",
@@ -39,7 +39,8 @@
 			"default": "./dist/envelope.js"
 		},
 		"./standalone": "./dist/standalone/hmm.js",
-		"./scoped.css": "./dist/standalone/hmm.css",
+		"./scoped.css": "./dist/standalone/scoped.css",
+		"./standalone.css": "./dist/standalone/hmm.css",
 		"./schema/envelope.v1.json": "./schema/envelope.v1.json",
 		"./package.json": "./package.json"
 	},

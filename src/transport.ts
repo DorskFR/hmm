@@ -1,4 +1,5 @@
 import { type Envelope, validateEnvelope } from './envelope.ts';
+import type { OutboxStore } from './outbox-store.ts';
 
 export type Transport = (envelope: Envelope) => Promise<void>;
 
@@ -151,44 +152,33 @@ function entryOf(raw: unknown, now: number): Pending | null {
 	return entry;
 }
 
-export function readOutbox(storage: Storage, key: string, now = Date.now()): Pending[] {
+export async function readOutbox(store: OutboxStore, now = Date.now()): Promise<Pending[]> {
 	try {
-		const parsed: unknown = JSON.parse(storage.getItem(key) ?? '[]');
-		if (!Array.isArray(parsed)) return [];
-		return parsed.flatMap((raw) => entryOf(raw, now) ?? []);
+		const raw = await store.all();
+		return raw
+			.flatMap((entry) => entryOf(entry, now) ?? [])
+			.sort((a, b) => a.queuedAt - b.queuedAt);
 	} catch {
 		return [];
 	}
 }
 
-function write(storage: Storage, key: string, queue: Pending[]): boolean {
-	try {
-		if (queue.length) storage.setItem(key, JSON.stringify(queue));
-		else storage.removeItem(key);
-		return true;
-	} catch {
-		return false;
-	}
-}
+const edit = (store: OutboxStore, id: string, change: (e: Pending) => Pending | null) =>
+	store
+		.change(id, (raw) => {
+			const entry = entryOf(raw, Date.now());
+			return entry && change(entry);
+		})
+		.catch(() => {});
 
-function edit(storage: Storage, key: string, id: string, change: (e: Pending) => Pending | null) {
-	write(
-		storage,
-		key,
-		readOutbox(storage, key).flatMap((e) => (e.envelope.id === id ? (change(e) ?? []) : e)),
-	);
-}
-
-/** Stores a report whose send just failed with `err`. False when the outbox is full or the quota is exceeded. */
-export function enqueue(
-	storage: Storage,
-	key: string,
+/** Stores a report whose send just failed with `err`. False when the outbox is full or cannot be written. */
+export async function enqueue(
+	store: OutboxStore,
 	envelope: Envelope,
 	err?: unknown,
 	now = Date.now(),
-): boolean {
-	const queue = readOutbox(storage, key, now);
-	if (queue.length >= OUTBOX_MAX) return false;
+): Promise<boolean> {
+	if ((await readOutbox(store, now)).length >= OUTBOX_MAX) return false;
 	const entry: Pending = { envelope, queuedAt: now, attempts: 0 };
 	if (err !== undefined) {
 		entry.attempts = 1;
@@ -196,11 +186,34 @@ export function enqueue(
 		entry.nextAt = now + delayOf(1, err);
 		entry.error = failureOf(err);
 	}
-	return write(storage, key, [...queue, entry]);
+	return store.add(entry);
 }
 
-export function discard(storage: Storage, key: string, id: string) {
-	edit(storage, key, id, () => null);
+export const discard = (store: OutboxStore, id: string) => edit(store, id, () => null);
+
+/**
+ * Moves the reports that 0.14 and earlier kept in `localStorage`. The old key goes only once every
+ * report is stored, so a failure loses nothing and the next visit tries again.
+ */
+export async function adoptLegacy(
+	storage: Storage,
+	key: string,
+	store: OutboxStore,
+	now = Date.now(),
+): Promise<void> {
+	try {
+		const raw = storage.getItem(key);
+		if (raw === null) return;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {}
+		for (const [i, old] of (Array.isArray(parsed) ? parsed : []).entries()) {
+			const entry = entryOf(old, now + i);
+			if (entry && !(await store.add(entry))) return;
+		}
+		storage.removeItem(key);
+	} catch {}
 }
 
 export type FlushOptions = {
@@ -211,21 +224,20 @@ export type FlushOptions = {
 
 /** Sends every due entry; a failing entry never blocks the ones after it. */
 export async function flush(
-	storage: Storage,
-	key: string,
+	store: OutboxStore,
 	transport: Transport,
 	{ force = false, only, now = Date.now }: FlushOptions = {},
 ): Promise<Outcome[]> {
 	const outcomes: Outcome[] = [];
-	const drop = (outcome: Outcome) => {
-		discard(storage, key, outcome.envelope.id);
+	const drop = async (outcome: Outcome) => {
+		await discard(store, outcome.envelope.id);
 		outcomes.push(outcome);
 	};
-	for (const entry of readOutbox(storage, key, now())) {
+	for (const entry of await readOutbox(store, now())) {
 		const { envelope } = entry;
 		if (only && envelope.id !== only) continue;
 		if (now() - entry.queuedAt > MAX_AGE) {
-			drop({ state: 'expired', envelope, error: entry.error });
+			await drop({ state: 'expired', envelope, error: entry.error });
 			continue;
 		}
 		if (!force && (entry.nextAt ?? 0) > now()) continue;
@@ -234,16 +246,16 @@ export async function flush(
 		} catch (err) {
 			const error = failureOf(err);
 			if (!isRetryable(err)) {
-				drop({ state: 'rejected', envelope, error });
+				await drop({ state: 'rejected', envelope, error });
 				continue;
 			}
 			const attempts = entry.attempts + 1;
 			if (attempts >= (error.status === 500 ? MAX_500_ATTEMPTS : MAX_ATTEMPTS)) {
-				drop({ state: 'expired', envelope, error });
+				await drop({ state: 'expired', envelope, error });
 				continue;
 			}
 			const at = now();
-			edit(storage, key, envelope.id, (e) => ({
+			await edit(store, envelope.id, (e) => ({
 				...e,
 				attempts,
 				triedAt: at,
@@ -252,7 +264,7 @@ export async function flush(
 			}));
 			continue;
 		}
-		drop({ state: 'sent', envelope });
+		await drop({ state: 'sent', envelope });
 	}
 	return outcomes;
 }

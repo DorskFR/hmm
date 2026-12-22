@@ -75,9 +75,66 @@ export const LABELS = {
 	placeBottomRight: 'bottom right',
 };
 
-export type Labels = typeof LABELS;
+type Key = keyof typeof LABELS;
 
-export const LABELS_FR: Labels = {
+type Values = {
+	pendingCount: { n: number };
+	attachments: { n: number };
+	attempts: { n: number };
+	queuedAt: { time: string };
+	lastTry: { time: string };
+	nextTry: { time: string };
+	errorStatus: { status: number };
+	moved: { place: string };
+};
+
+/**
+ * A text, or a function called on every render, such as a Paraglide message. Labels with a
+ * `{placeholder}` hand the function its value, so it can choose a plural.
+ */
+export type Labels = {
+	[K in Key]: string | (K extends keyof Values ? (values: Values[K]) => string : () => string);
+};
+
+/** `Labels` as the panel reads them: plain labels are strings, the others take their value. */
+export type Texts = { readonly [K in Exclude<Key, keyof Values>]: string } & {
+	readonly [K in keyof Values]: (values: Values[K]) => string;
+};
+
+const WITH_VALUES: Record<keyof Values, true> = {
+	pendingCount: true,
+	attachments: true,
+	attempts: true,
+	queuedAt: true,
+	lastTry: true,
+	nextTry: true,
+	errorStatus: true,
+	moved: true,
+};
+
+const fill = (text: string, values: Record<string, unknown>) =>
+	text.replace(/\{(\w+)\}/g, (all, name: string) => (name in values ? String(values[name]) : all));
+
+export function textsOf(labels: Partial<Labels> = {}): Texts {
+	const texts = {};
+	for (const key of Object.keys(LABELS) as Key[]) {
+		const label = (labels[key] ?? LABELS[key]) as string | ((values?: object) => string);
+		const read =
+			typeof label === 'function'
+				? label
+				: (values: object = {}) => fill(label, values as Record<string, unknown>);
+		Object.defineProperty(
+			texts,
+			key,
+			key in WITH_VALUES
+				? { value: read, enumerable: true }
+				: { get: () => (typeof label === 'function' ? label() : label), enumerable: true },
+		);
+	}
+	return texts as Texts;
+}
+
+export const LABELS_FR: Record<Key, string> = {
 	launcher: 'hmm?',
 	title: 'Envoyer un retour',
 	subtitle: 'Dites-nous ce que vous en pensez.',

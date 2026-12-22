@@ -40,6 +40,16 @@ The component never throws. With an invalid `projectKey`, or with neither `endpo
 
 For French, pass `labels={LABELS_FR}` (also exported); spread it to change a few strings.
 
+A label can also be a function. It is called on every render, so [Paraglide](https://inlang.com/m/gerre34r/library-inlang-paraglideJs)
+messages can be passed as they are and follow the language of the app. Labels with a placeholder
+receive its value: `pendingCount`, `attachments` and `attempts` get `{ n }`, `queuedAt`, `lastTry` and
+`nextTry` get `{ time }`, `errorStatus` gets `{ status }`, `moved` gets `{ place }`. That is where a
+message can choose its plural:
+
+```svelte
+<Hmm {...options} labels={{ title: m.feedback_title, pendingCount: m.feedback_pending }} />
+```
+
 Outside a Svelte tree, `init` mounts the same component on `<body>`:
 
 ```ts
@@ -66,6 +76,13 @@ tokens inside. It exposes `Hmm.init`, `Hmm.hmm`, `Hmm.LABELS`, `Hmm.LABELS_FR` a
 
 The tokens and element defaults apply under `[data-hmm]` only, so the page keeps its own colours,
 fonts and resets. `data-theme` on `<html>` (or any ancestor) picks a tsumikit theme for the panel.
+
+Under a Content Security Policy without `style-src 'unsafe-inline'`, do one of these:
+
+- give the script tag a nonce that `style-src` allows too; the panel's styles take it over, or take
+  the one passed as `Hmm.init({ nonce, … })`;
+- link `dist/standalone/hmm.css` (`@dorsk/hmm/standalone.css`) before the script. It holds all the
+  styles, and the script then adds none.
 
 A Svelte app that does not load tsumikit's stylesheet can import the same scoped styles instead
 and render `<Hmm>` as usual (`@dorsk/tsumikit` is still needed as a peer dependency):
@@ -193,7 +210,8 @@ recently mounted panel. `bind:open` on `<Hmm>` keeps working too.
 | `launcher` | `false \| Launcher` | How the panel is opened; see [Launchers](#launchers). `false` leaves it to `HmmTrigger`, `hmm.open()` or `bind:open`. |
 | `launcherContent` | `Snippet` | Replaces the icon and label inside the built-in launcher. |
 | `position` | `'bottom-right' \| 'bottom-left'` | Deprecated: use `launcher={{ form: 'floating', anchor }}`. |
-| `labels` | `Partial<Labels>` | Override any text. The defaults are exported as `LABELS`, the French set as `LABELS_FR`. |
+| `outbox` | `boolean` | `true` by default. `false` stores nothing on the device: a report that could not be sent stays in the panel, and the user can try again. Reports saved before stay where they are. |
+| `labels` | `Partial<Labels>` | Override any text, with a string or a function. The defaults are exported as `LABELS`, the French set as `LABELS_FR`. |
 | `onSent` | `(envelope) => void` | Called after a report is delivered. |
 | `open` | `boolean` | Bindable. Whether the panel is shown. |
 
@@ -333,8 +351,9 @@ x-hmm-key: <projectKey>
 
 - Any `2xx` answer counts as delivered. The panel then shows "Thanks!" and closes after 3 s,
   unless the pointer moves over it or focus is inside it.
-- `408`, `429`, `5xx` and network errors are retried: the report is stored in `localStorage`
-  (`hmm:outbox:<projectKey>`) with its last error and attempt count. At most five reports wait.
+- `408`, `429`, `5xx` and network errors are retried: the report is stored in IndexedDB
+  (database `hmm`) with its last error and attempt count, so its images take nothing from the
+  page's `localStorage`. At most five reports wait. Without IndexedDB the report stays in the panel.
   They are retried on page load, every 30 s doubling up to 15 min while the page is open (or
   later if the server sends `Retry-After`), when the tab becomes visible again and when the
   browser comes back online. One failing report never holds back the others.
@@ -397,7 +416,8 @@ a browser reads an `href`), so render other URLs as links only after checking th
   explains the same way.
 - Added images are re-encoded as PNG, downscaled to at most 1600 px on their longest side, and
   sent as `screenshot` items.
-- A strict Content Security Policy must allow `data:` in `img-src` for the thumbnails.
+- A strict Content Security Policy must allow `data:` in `img-src` for the thumbnails, and `data:`
+  and `blob:` for screenshots. The standalone script also needs its styles allowed, see above.
 - Elements inside iframes or closed shadow roots cannot be selected.
 
 ## Development
