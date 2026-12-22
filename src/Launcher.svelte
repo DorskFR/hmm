@@ -465,7 +465,7 @@
 		color: var(--text);
 		font: inherit;
 		font-size: var(--control-fs-md);
-		font-weight: var(--fw-medium);
+		font-weight: var(--fw-semibold);
 		white-space: nowrap;
 		cursor: pointer;
 		transition:

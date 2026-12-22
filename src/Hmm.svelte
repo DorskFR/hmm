@@ -1202,7 +1202,7 @@
 	}
 	.attach {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
 		gap: var(--sp-2);
 	}
 	.upload {

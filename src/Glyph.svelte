@@ -12,6 +12,7 @@
 		width: 1.15em;
 		height: 1.15em;
 		flex: none;
+		vertical-align: -0.2em;
 		fill: none;
 		stroke: currentColor;
 		stroke-width: 1.8;

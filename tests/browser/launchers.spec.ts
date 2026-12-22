@@ -527,6 +527,18 @@ test.describe('on a phone', () => {
 		const panel = await rect(part(page, 'panel'));
 		for (const b of [pick, shot, upload]) expect(b.right).toBeLessThanOrEqual(panel.right);
 		expect(upload.left).toBeCloseTo(pick.left, 0);
+		for (const id of ['pick', 'shot', 'upload'])
+			expect(
+				await part(page, id).evaluate((el) =>
+					[el, ...el.querySelectorAll('*')].some(
+						(e) =>
+							e.clientWidth > 1 &&
+							e.scrollWidth > e.clientWidth &&
+							getComputedStyle(e).overflowX !== 'visible',
+					),
+				),
+				`${id} label is cut`,
+			).toBe(false);
 	});
 
 	test('the subtitle and the details label keep their spacing', async ({ page }) => {
@@ -546,4 +558,19 @@ test.describe('on a phone', () => {
 		const panel = await rect(part(page, 'panel'));
 		expect(panel.bottom).toBeLessThanOrEqual(viewport(page).height - 64);
 	});
+});
+
+test('the launcher icon is centred on its label', async ({ page }) => {
+	await page.goto('/');
+	const offset = await part(page, 'launcher').evaluate((launcher) => {
+		const middle = (element: Element) => {
+			const box = element.getBoundingClientRect();
+			return box.top + box.height / 2;
+		};
+		const icon = launcher.querySelector('svg');
+		const label = launcher.querySelector('[data-id="launcher-label"]');
+		if (!icon || !label) throw new Error('the launcher has no icon or no label');
+		return Math.abs(middle(icon) - middle(label));
+	});
+	expect(offset).toBeLessThan(1);
 });
