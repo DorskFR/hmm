@@ -12,6 +12,12 @@ const RULES: [RegExp, string][] = [
 	[/\bgithub_pat_\w{30,}/g, '[redacted-key]'],
 	[/\bxox[abposr]-[\w-]{10,}/g, '[redacted-key]'],
 	[/\bAKIA[0-9A-Z]{16}\b/g, '[redacted-key]'],
+	[/:\/\/[^\s/@:"'<>]+:[^\s/@"'<>]*@/g, '://'],
+	// A query parameter inside any text, also relative, HTML-escaped or percent-encoded in another URL.
+	[
+		/((?:[?&#]|&amp;|%(?:25)*(?:3F|26|23))[\w.-]*(?:token|key|secret|pass|code|sig|auth|session|credential)[\w.-]*(?:=|%(?:25)*3D))(?!redacted)(?:(?!%(?:25)*26)[^&#\s"'<>])+/gi,
+		'$1redacted',
+	],
 	[
 		/([\w-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|authorization))(["']?\s*[:=]\s*["']?)(?!\[?redacted)([^\s"'&,;]{4,})/gi,
 		'$1$2[redacted]',
@@ -21,7 +27,7 @@ const RULES: [RegExp, string][] = [
 const SECRET_FIELD_VALUE =
 	/(\bname\s*=\s*["']?[\w.:-]*(?:token|csrf|secret|pass|key|auth|session)[\w.:-]*["']?[^<>]*?\bvalue\s*=\s*["']?)([^"'\s<>]+)/gi;
 
-const SECRET_PARAM = /token|key|secret|pass|code|sig|auth|session/i;
+const SECRET_PARAM = /token|key|secret|pass|code|sig|auth|session|credential/i;
 
 export function redactText(text: string): string {
 	let out = text.replaceAll('\0', '');

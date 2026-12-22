@@ -60,7 +60,7 @@ test('redacts credentials and secret query parameters in URLs', () => {
 		'https://example.com/a?access_token=redacted&q=shoes&code=redacted#top',
 	);
 	expect(redactUrl('https://example.com/cb#id_token=abcdefgh')).toBe(
-		'https://example.com/cb#id_token=[redacted]',
+		'https://example.com/cb#id_token=redacted',
 	);
 	expect(redactUrl('not a url token=abcd1234')).toBe('not a url token=[redacted]');
 });
@@ -93,4 +93,32 @@ test('drops NUL characters from every string and context key', () => {
 	const clean = redactEnvelope(envelope);
 	expect(clean.comment).toBe('ab');
 	expect(clean.context).toEqual({ key: ['xy'] });
+});
+
+test('redacts secret parameters of URLs inside text, relative and nested ones too', () => {
+	const cases: [string, string][] = [
+		[
+			'<a href="https://app.example/login?code=9f8e7d&state=12">',
+			'<a href="https://app.example/login?code=redacted&state=12">',
+		],
+		['<a href="/login?code=9f8e7d">', '<a href="/login?code=redacted">'],
+		[
+			'<img src="https://b.example/x.png?w=1&amp;X-Amz-Signature=ab12&amp;h=2">',
+			'<img src="https://b.example/x.png?w=1&amp;X-Amz-Signature=redacted&amp;h=2">',
+		],
+		[
+			'see /sso?redirect=https%3A%2F%2Fapp%2Fcb%3Faccess_token%3DabcDEF%26x%3D1 please',
+			'see /sso?redirect=https%3A%2F%2Fapp%2Fcb%3Faccess_token%3Dredacted%26x%3D1 please',
+		],
+		['https://user:hunter2@host.example/a', 'https://host.example/a'],
+	];
+	for (const [input, expected] of cases) {
+		expect(redactText(input)).toBe(expected);
+		expect(redactText(expected)).toBe(expected);
+	}
+	expect(redactUrl('https://app/sso?next=https%3A%2F%2Fapp%2Fcb%3Fcode%3DXYZ')).toBe(
+		'https://app/sso?next=https%3A%2F%2Fapp%2Fcb%3Fcode%3Dredacted',
+	);
+	for (const plain of ['key: Enter does nothing', 'is the code = 5 case right?', '/list?page=2'])
+		expect(redactText(plain)).toBe(plain);
 });
