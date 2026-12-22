@@ -279,6 +279,7 @@ test('a drag shows where the launcher will land', async ({ page }) => {
 	const bubble = part(page, 'launcher');
 	const { width, height } = viewport(page);
 	await page.mouse.move(width - 90, height - 40);
+	await settled(bubble);
 	const from = await center(bubble);
 	await page.mouse.move(from.x, from.y);
 	await page.mouse.down();

@@ -61,3 +61,16 @@ test('card and password fields blank the whole capture', async ({ page }) => {
 		expect(JSON.stringify(target)).not.toMatch(/4111111111111111|hunter2/);
 	}
 });
+
+test('a marked region leaves out its text and attributes', async ({ page }) => {
+	await page.setContent(`
+		<section id="profile"><h2>Profile</h2>
+			<p data-hmm-mask title="IBAN FR76"><b id="iban">FR7630006000011234567890189</b></p>
+		</section>`);
+	const parent = await capture(page, '#profile');
+	expect(JSON.stringify(parent)).not.toContain('FR76');
+	expect(parent.text).toBe('Profile');
+	expect(parent.html).toContain('data-hmm-mask');
+	const inside = await capture(page, '#iban');
+	expect(inside).toMatchObject({ text: '', html: '', attrs: {} });
+});

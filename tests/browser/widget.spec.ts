@@ -85,7 +85,7 @@ test('selecting an element records it with a screenshot and does not click it', 
 	await part(page, 'launcher').click();
 	await part(page, 'pick').click();
 	await expect(page.locator('[data-hmm] .hint')).toHaveText(
-		'Click what you mean. Press Esc to cancel.',
+		'Click what you mean, or press Tab and then Enter. Press Esc to cancel.',
 	);
 	await clickOnPage(page, '#buy');
 
@@ -309,6 +309,155 @@ test('a viewport screenshot of a long page is quick', async ({ page }) => {
 	await part(page, 'shot').click();
 	await expect(part(page, 'item-label')).toHaveText('Screenshot', { timeout: 30_000 });
 	expect(Date.now() - started).toBeLessThan(3_000);
+});
+
+type Rgb = [number, number, number];
+const pixelsOf = (page: Page, base64: string) =>
+	page.evaluate(async (data) => {
+		const bitmap = await createImageBitmap(
+			await (await fetch(`data:image/png;base64,${data}`)).blob(),
+		);
+		const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+		const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+		ctx.drawImage(bitmap, 0, 0);
+		const { data: rgba } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+		const seen: Record<string, number> = {};
+		for (let i = 0; i < rgba.length; i += 4) {
+			const key = `${rgba[i]},${rgba[i + 1]},${rgba[i + 2]}`;
+			seen[key] = (seen[key] ?? 0) + 1;
+		}
+		return Object.entries(seen).map(([k, n]) => ({ rgb: k.split(',').map(Number) as Rgb, n }));
+	}, base64);
+
+for (const shot of ['element', 'viewport'])
+	test(`secret fields and marked regions are blocks in the ${shot} screenshot`, async ({
+		page,
+		request,
+	}) => {
+		await page.goto('/');
+		await page.evaluate(() => {
+			const box = document.createElement('div');
+			box.id = 'pay';
+			box.style.cssText =
+				'position:fixed;left:20px;top:80px;width:420px;height:200px;background:#fff;z-index:50';
+			box.innerHTML = `
+				<input autocomplete="billing cc-number" value="4111 1111 1111 1111"
+					style="display:block;width:300px;font-size:24px;color:rgb(255,0,0);background:#fff">
+				<div data-hmm-mask style="width:300px;font-size:24px;color:rgb(255,0,0)">IBAN FR76</div>
+				<canvas data-hmm-mask width="300" height="40"></canvas>
+				<p style="margin:0;font-size:24px;color:rgb(0,0,255)">visible</p>`;
+			document.body.append(box);
+			const ctx = box.querySelector('canvas')?.getContext('2d');
+			if (ctx) {
+				ctx.fillStyle = 'rgb(255,0,0)';
+				ctx.fillRect(0, 0, 300, 40);
+			}
+		});
+		await part(page, 'launcher').click();
+		if (shot === 'viewport') await part(page, 'shot').click();
+		else {
+			await part(page, 'pick').click();
+			await page.mouse.click(430, 270);
+		}
+		await expect(part(page, 'item')).toHaveCount(1);
+		await sendDraft(page);
+		await expect(part(page, 'result')).toBeVisible();
+		const [report] = await received(request);
+		const colours = await pixelsOf(page, report?.attachments[0]?.data ?? '');
+		const reddish = colours.filter(({ rgb: [r, g, b] }) => r > 180 && g < 90 && b < 90);
+		expect(reddish).toEqual([]);
+		const blue = colours.filter(({ rgb: [r, g, b] }) => b > 180 && r < 90 && g < 90);
+		expect(blue.length, 'ordinary text is still drawn').toBeGreaterThan(0);
+	});
+
+test('images stop before the report outgrows the server, with a clear message', async ({
+	page,
+	request,
+}) => {
+	test.setTimeout(90_000);
+	await page.goto('/');
+	await part(page, 'launcher').click();
+	const noise = await page.evaluate(async () => {
+		const canvas = new OffscreenCanvas(820, 820);
+		const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+		const image = ctx.createImageData(820, 820);
+		for (let at = 0; at < image.data.length; at += 65_536)
+			crypto.getRandomValues(image.data.subarray(at, at + 65_536));
+		for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
+		ctx.putImageData(image, 0, 0);
+		const blob = await canvas.convertToBlob({ type: 'image/png' });
+		const bytes = new Uint8Array(await blob.arrayBuffer());
+		let text = '';
+		for (let i = 0; i < bytes.length; i += 30_000)
+			text += String.fromCharCode(...bytes.subarray(i, i + 30_000));
+		return btoa(text);
+	});
+	const input = part(page, 'upload').locator('input[type="file"]');
+	for (let n = 1; n <= 10; n++) {
+		await input.setInputFiles({
+			name: `${n}.png`,
+			mimeType: 'image/png',
+			buffer: Buffer.from(noise, 'base64'),
+		});
+		await expect(
+			part(page, 'item')
+				.nth(n - 1)
+				.or(part(page, 'error')),
+		).toBeVisible();
+		if (await part(page, 'error').isVisible()) break;
+	}
+	await expect(part(page, 'error')).toHaveText('The report is too large. Remove an image.');
+	await sendDraft(page);
+	await expect(part(page, 'result')).toBeVisible();
+	const [report] = await received(request);
+	expect(report?.attachments.length).toBeGreaterThan(1);
+	expect(JSON.stringify(report).length).toBeLessThan(8 * 1024 * 1024);
+});
+
+test('a report the server finds too large says so and keeps the draft', async ({ page }) => {
+	await page.goto('/');
+	await page.route('**/v1/reports', (route) => route.fulfill({ status: 413, body: 'too large' }));
+	await part(page, 'launcher').click();
+	await part(page, 'comment').fill('big one');
+	await sendDraft(page);
+	await expect(part(page, 'error')).toHaveText('The report is too large. Remove an image.');
+});
+
+test('an element can be picked with the keyboard, and Escape gives the focus back', async ({
+	page,
+}) => {
+	await page.goto('/');
+	await page.evaluate(() => {
+		const box = document.createElement('div');
+		box.id = 'keys';
+		box.innerHTML = '<button id="one">One</button><button id="two"><i>Two</i></button>';
+		document.body.prepend(box);
+	});
+	await part(page, 'launcher').click();
+	await part(page, 'pick').focus();
+	await page.keyboard.press('Enter');
+	await expect(part(page, 'glass')).toBeFocused();
+	await page.keyboard.press('Tab');
+	await page.keyboard.press('Tab');
+	const two = await page.locator('#two').boundingBox();
+	const outline = await part(page, 'outline').boundingBox();
+	expect(Math.abs((outline?.x ?? 0) - (two?.x ?? 99))).toBeLessThan(3);
+	await expect(part(page, 'launcher-status')).toHaveText('<button> Two');
+	await page.keyboard.press('Shift+Tab');
+	await expect(part(page, 'launcher-status')).toHaveText('<button> One');
+	await page.keyboard.press('ArrowUp');
+	await expect(part(page, 'launcher-status')).toContainText('<div>');
+	await page.keyboard.press('ArrowDown');
+	await expect(part(page, 'launcher-status')).toHaveText('<button> One');
+	await page.keyboard.press('Enter');
+	await expect(part(page, 'item-label')).toHaveText('<button> One');
+
+	await part(page, 'pick').focus();
+	await page.keyboard.press('Enter');
+	await expect(part(page, 'glass')).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(part(page, 'pick')).toBeFocused();
+	await expect(part(page, 'item')).toHaveCount(1);
 });
 
 test('an image file from the device is attached as a PNG that fits the limits', async ({

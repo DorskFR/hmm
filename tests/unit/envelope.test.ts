@@ -163,3 +163,19 @@ test('accepts every other page and item URL', () => {
 		expect(validateEnvelope(mutate((e) => (e.items[0].url = url))).ok).toBe(true);
 	}
 });
+
+test('rejects images that together outgrow the report', () => {
+	const image = (id: string, chars: number) => ({
+		id,
+		mime: 'image/png' as const,
+		width: 1,
+		height: 1,
+		data: 'A'.repeat(chars),
+	});
+	const e = sample();
+	e.items = [];
+	e.attachments = ['a', 'b', 'c'].map((id) => image(id, 2_400_000));
+	expect(validateEnvelope(e).ok).toBe(true);
+	e.attachments.push(image('d', 4));
+	expect(validateEnvelope(e).ok).toBe(false);
+});
