@@ -143,6 +143,10 @@ tab raises it and slides it out; the next opens the panel. While a native `<dial
 and moves back when it closes, keeping the draft. Inside the dialog it shows above the backdrop,
 and Escape in the panel closes the panel, not the dialog.
 
+**Keyboard**: with the focus in the panel, Cmd+Enter or Ctrl+Enter runs its main button: Review,
+then Send, then Done. The event does not reach the page, so an app's own shortcut on the same keys
+only runs while the focus is outside the panel. Escape closes the panel.
+
 Modal libraries that trap focus or make the rest of the page `inert` need to let `[data-hmm]`
 through, or the panel cannot be typed in: skip it when setting `inert` or `aria-hidden` on the
 page, and have the trap's focus and click handlers ignore events from inside it:
