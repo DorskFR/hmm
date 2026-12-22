@@ -72,7 +72,9 @@ for (const [file, styles] of [
 		expect(await style(page, 'panel', 'background-color')).not.toBe('rgba(0, 0, 0, 0)');
 
 		await part(page, 'pick').click();
-		await page.locator('#copy').click();
+		await expect(part(page, 'glass')).toBeVisible();
+		const copy = await page.locator('#copy').boundingBox();
+		await page.mouse.click((copy?.x ?? 0) + 5, (copy?.y ?? 0) + 5);
 		await expect(page.locator('[data-hmm] [data-item]')).toHaveCount(1);
 		await part(page, 'review').click();
 		await part(page, 'send').click();
