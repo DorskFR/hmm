@@ -378,13 +378,17 @@ test('images stop before the report outgrows the server, with a clear message', 
 	await page.goto('/');
 	await part(page, 'launcher').click();
 	const noise = await page.evaluate(async () => {
-		const canvas = new OffscreenCanvas(820, 820);
-		const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
-		const image = ctx.createImageData(820, 820);
+		const noise = new OffscreenCanvas(800, 800);
+		const image = new ImageData(800, 800);
 		for (let at = 0; at < image.data.length; at += 65_536)
 			crypto.getRandomValues(image.data.subarray(at, at + 65_536));
 		for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
-		ctx.putImageData(image, 0, 0);
+		(noise.getContext('2d') as OffscreenCanvasRenderingContext2D).putImageData(image, 0, 0);
+		// Two by two pixel blocks: scaling down to half does not average the noise away.
+		const canvas = new OffscreenCanvas(1600, 1600);
+		const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+		ctx.imageSmoothingEnabled = false;
+		ctx.drawImage(noise, 0, 0, 1600, 1600);
 		const blob = await canvas.convertToBlob({ type: 'image/png' });
 		const bytes = new Uint8Array(await blob.arrayBuffer());
 		let text = '';
