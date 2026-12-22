@@ -46,13 +46,15 @@
 		resolveLauncher,
 		type Spot,
 	} from './launcher.ts';
-	import { LABELS, type Labels } from './labels.ts';
+	import { type Texts, textsOf } from './labels.ts';
 	import { followModals } from './modal-layer.ts';
+	import { idbOutbox, type OutboxStore } from './outbox-store.ts';
 	import { loadSpot, saveSpot, spotKey } from './placement-store.ts';
 	import { elementAt, type Step, stepFrom } from './picker.ts';
 	import { redactEnvelope } from './redact.ts';
 	import { capture, fromFile, preload, type Shot, TooLarge } from './shot.ts';
 	import {
+		adoptLegacy,
 		BACKOFF_CAP,
 		discard as discardPending,
 		enqueue,
@@ -75,17 +77,18 @@
 		launcher = true,
 		position,
 		labels,
+		outbox: keepsOutbox = true,
 		onSent,
 		launcherContent,
 		open = $bindable(false),
 	}: Options & { open?: boolean } = $props();
 
-	const L = $derived<Labels>({ ...LABELS, ...labels });
+	const L = $derived(textsOf(labels));
 	const setup = $derived(setupOf({ projectKey, endpoint, transport }));
 	const deliver = $derived(setup.transport);
 	const enabled = $derived(deliver !== null);
 	const draftKey = $derived(`hmm:draft:${projectKey}`);
-	const outboxKey = $derived(`hmm:outbox:${projectKey}`);
+	const legacyKey = $derived(`hmm:outbox:${projectKey}`);
 	const resolved = $derived(resolveLauncher(launcher, position));
 	const spotStorageKey = $derived(
 		spotKey(resolved?.storageKey, globalThis.location?.origin ?? '', projectKey),
@@ -118,6 +121,7 @@
 	const AUTO_CLOSE_MS = 3000;
 	let session: Storage | null = null;
 	let local: Storage | null = null;
+	let store: OutboxStore | null = null;
 	let frame = 0;
 
 	let ready = $state(false);
@@ -134,6 +138,7 @@
 	let outline = $state.raw<DOMRect | null>(null);
 	let pins = $state.raw<{ n: number; x: number; y: number }[]>([]);
 
+	type PlainLabel = { [K in keyof Texts]: Texts[K] extends string ? K : never }[keyof Texts];
 	type Logged = {
 		id: string;
 		at: number;
@@ -155,9 +160,9 @@
 		pending?.page ? [{ label: L.page, value: shortUrl(pending.page.url) }] : [],
 	);
 	const ids = { title: uid(), comment: uid(), attach: uid() };
-	const waiting = $derived(L.pendingCount.replace('{n}', String(outbox.length)));
+	const waiting = $derived(L.pendingCount({ n: outbox.length }));
 
-	const STATES: Record<Logged['state'], { label: keyof Labels; tone: 'ok' | 'danger' | 'warn' | 'muted' }> =
+	const STATES: Record<Logged['state'], { label: PlainLabel; tone: 'ok' | 'danger' | 'warn' | 'muted' }> =
 		{
 			sent: { label: 'stateSent', tone: 'ok' },
 			rejected: { label: 'stateRejected', tone: 'danger' },
@@ -175,19 +180,19 @@
 
 	function failureText(f: SendFailure) {
 		if (f.network) return f.message ? `${L.errorNetwork} (${f.message})` : L.errorNetwork;
-		const head = f.status ? L.errorStatus.replace('{status}', String(f.status)) : '';
+		const head = f.status ? L.errorStatus({ status: f.status }) : '';
 		return [head, f.message].filter(Boolean).join(' ');
 	}
 
 	function metaOf(entry: Pending) {
 		const parts = [
-			L.queuedAt.replace('{time}', when(entry.queuedAt)),
-			L.attachments.replace('{n}', String(entry.envelope.attachments.length)),
-			L.attempts.replace('{n}', String(entry.attempts)),
+			L.queuedAt({ time: when(entry.queuedAt) }),
+			L.attachments({ n: entry.envelope.attachments.length }),
+			L.attempts({ n: entry.attempts }),
 		];
-		if (entry.triedAt) parts.push(L.lastTry.replace('{time}', when(entry.triedAt)));
+		if (entry.triedAt) parts.push(L.lastTry({ time: when(entry.triedAt) }));
 		if (entry.nextAt && entry.nextAt > Date.now())
-			parts.push(L.nextTry.replace('{time}', when(entry.nextAt)));
+			parts.push(L.nextTry({ time: when(entry.nextAt) }));
 		return parts.join(' · ');
 	}
 
@@ -203,8 +208,12 @@
 		history = [record, ...history.filter((h) => h.id !== envelope.id)];
 	}
 
-	function refresh() {
-		outbox = local ? readOutbox(local, outboxKey) : [];
+	async function refresh() {
+		const from = store;
+		const queue = from ? await readOutbox(from) : [];
+		if (from !== store) return;
+		outbox = queue;
+		schedule();
 	}
 
 	function schedule() {
@@ -217,18 +226,17 @@
 
 	function retry(options: { force?: boolean; only?: string } = {}) {
 		chain = chain.then(async () => {
-			const storage = local;
+			const from = store;
 			const send = deliver;
-			if (!storage || !send || !live) return;
-			const outcomes = await flush(storage, outboxKey, send, options).catch(() => []);
+			if (!from || !send || !live) return;
+			const outcomes = await flush(from, send, options).catch(() => []);
 			for (const { envelope, state, error } of outcomes) {
 				note(envelope, state, error);
 				if (state === 'rejected' && error) rejected(error);
 				if (state === 'expired') console.warn('[hmm] gave up on a saved report', error);
 			}
 			if (outcomes.some((o) => o.state === 'sent')) status = L.sentLater;
-			refresh();
-			schedule();
+			await refresh();
 		});
 		return chain;
 	}
@@ -240,12 +248,11 @@
 		retrying = null;
 	}
 
-	function drop(entry: Pending) {
-		if (!local) return;
-		discardPending(local, outboxKey, entry.envelope.id);
+	async function drop(entry: Pending) {
+		if (!store) return;
+		await discardPending(store, entry.envelope.id);
 		note(entry.envelope, 'discarded', entry.error);
-		refresh();
-		schedule();
+		await refresh();
 	}
 
 	const titleOf = (item: Item) => (item.type === 'element' ? labelOf(item.target) : L.screenshot);
@@ -509,11 +516,10 @@
 				rejected(reason);
 				note(envelope, 'rejected', reason);
 			}
-			if (retryable && local && enqueue(local, outboxKey, envelope, err)) {
+			if (retryable && store && (await enqueue(store, envelope, err))) {
 				failure = reason;
 				note(envelope, 'pending', reason);
-				refresh();
-				schedule();
+				await refresh();
 				finish(false);
 			} else {
 				busy = '';
@@ -543,7 +549,7 @@
 		if (refocus) void tick().then(() => back?.focus());
 	}
 
-	const PLACES: Record<Anchor, keyof Labels> = {
+	const PLACES: Record<Anchor, PlainLabel> = {
 		top: 'placeTop',
 		bottom: 'placeBottom',
 		left: 'placeLeft',
@@ -564,7 +570,7 @@
 	function relocate(spot: Spot | null) {
 		stored = spot;
 		saveSpot(local, spotStorageKey, spot);
-		status = spot ? L.moved.replace('{place}', placeName(spot)) : L.moveReset;
+		status = spot ? L.moved({ place: placeName(spot) }) : L.moveReset;
 		if (open) void tick().then(place);
 	}
 
@@ -753,28 +759,33 @@
 
 	$effect(() => {
 		if (!enabled || !ready) return;
+		const project = projectKey;
+		const usesOutbox = keepsOutbox;
 		return untrack(() => {
 			const online = () => void retry({ force: true });
 			const visible = () => {
 				if (document.visibilityState === 'visible') void retry();
 			};
-			const synced = (event: StorageEvent) => {
-				if (event.key !== outboxKey) return;
-				refresh();
-				schedule();
-			};
 			const unregister = register({ show, hide, isOpen });
+			const opened = usesOutbox ? idbOutbox(project) : null;
+			const unwatch = opened?.watch(() => void refresh());
+			store = opened;
 			live = true;
 			addEventListener('online', online);
-			addEventListener('storage', synced);
 			document.addEventListener('visibilitychange', visible);
-			refresh();
+			chain = chain.then(async () => {
+				if (opened && local) await adoptLegacy(local, legacyKey, opened);
+				await refresh();
+			});
 			void retry();
 			return () => {
 				live = false;
+				store = null;
+				outbox = [];
+				unwatch?.();
+				opened?.close();
 				clearTimeout(timer);
 				removeEventListener('online', online);
-				removeEventListener('storage', synced);
 				document.removeEventListener('visibilitychange', visible);
 				unregister();
 			};

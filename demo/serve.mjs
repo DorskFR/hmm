@@ -65,10 +65,13 @@ async function receive(req, res) {
 	return json(res, 202, { id: result.envelope.id });
 }
 
-const standalone = fileURLToPath(new URL('../dist/standalone/hmm.js', import.meta.url));
+const standalone = fileURLToPath(new URL('../dist/standalone/', import.meta.url));
+const STRICT_CSP =
+	"default-src 'none'; script-src 'self' 'nonce-demo'; style-src 'self' 'nonce-demo'; img-src 'self' data: blob:; connect-src 'self'";
 
 function fileFor(pathname) {
-	if (pathname === '/standalone/hmm.js') return standalone;
+	if (pathname === '/standalone/hmm.js' || pathname === '/standalone/hmm.css')
+		return join(standalone, pathname.slice('/standalone/'.length));
 	const clean = normalize(decodeURIComponent(pathname)).replace(/^(\.\.[/\\])+/, '');
 	const file = join(root, clean === '/' || clean === '\\' ? 'index.html' : clean);
 	return file.startsWith(root) ? file : null;
@@ -102,6 +105,7 @@ createServer(async (req, res) => {
 		res.writeHead(404, { 'content-type': 'text/plain' });
 		return res.end('not found');
 	}
-	res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+	const csp = url.pathname.startsWith('/csp-') ? { 'content-security-policy': STRICT_CSP } : {};
+	res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', ...csp });
 	createReadStream(file).pipe(res);
 }).listen(port, () => console.log(`hmm demo on http://localhost:${port}/`));

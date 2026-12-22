@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>hmm under a strict CSP</title>
+		<link rel="stylesheet" href="/standalone/hmm.css" />
+	</head>
+	<body>
+		<h1>A page with a strict Content Security Policy</h1>
+		<p id="copy">style-src allows a nonce and this origin, nothing inline.</p>
+		<script src="/standalone/hmm.js"></script>
+		<script nonce="demo">
+			Hmm.init({ projectKey: 'demo', endpoint: location.origin });
+		</script>
+	</body>
+</html>

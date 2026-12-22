@@ -46,3 +46,39 @@ test('the standalone script styles the panel, leaves the page alone and sends', 
 	expect(reports[0].comment).toBe('Works without a bundler');
 	expect(reports[0].context).toEqual({ page: 'standalone' });
 });
+
+for (const [file, styles] of [
+	['csp-nonce', 2],
+	['csp-linked', 0],
+] as const) {
+	test(`${file}: the standalone panel is styled and works under a strict CSP`, async ({
+		page,
+		request,
+	}) => {
+		await page.addInitScript(() => {
+			const w = window as any;
+			w.violations = [];
+			document.addEventListener('securitypolicyviolation', (e) =>
+				w.violations.push(
+					`${e.effectiveDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`,
+				),
+			);
+		});
+		await page.goto(`/${file}.html`);
+		await expect(page.locator('style[data-hmm-styles]')).toHaveCount(styles);
+		await part(page, 'launcher').click();
+		const frame = page.locator('[data-hmm] div:has(> [data-id="panel"])');
+		await expect(frame).toHaveCSS('position', 'fixed');
+		expect(await style(page, 'panel', 'background-color')).not.toBe('rgba(0, 0, 0, 0)');
+
+		await part(page, 'pick').click();
+		await page.locator('#copy').click();
+		await expect(page.locator('[data-hmm] [data-item]')).toHaveCount(1);
+		await part(page, 'review').click();
+		await part(page, 'send').click();
+		await expect(part(page, 'message')).toHaveText('Your feedback was sent.');
+		const reports = await (await request.get('/__reports')).json();
+		expect(reports[0].attachments).toHaveLength(1);
+		expect(await page.evaluate(() => (window as any).violations)).toEqual([]);
+	});
+}

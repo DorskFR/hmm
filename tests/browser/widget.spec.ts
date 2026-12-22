@@ -20,6 +20,24 @@ async function pick(page: Page, selector: string) {
 	await expect(part(page, 'panel')).toBeVisible();
 }
 
+const savedReports = (page: Page) =>
+	page.evaluate(
+		() =>
+			new Promise<any[]>((resolve, fail) => {
+				const open = indexedDB.open('hmm', 1);
+				open.onerror = () => fail(open.error);
+				open.onsuccess = () => {
+					const all = open.result.transaction('outbox').objectStore('outbox').getAll();
+					all.onsuccess = () => {
+						open.result.close();
+						resolve(all.result);
+					};
+				};
+			}),
+	);
+const legacyKeys = (page: Page) =>
+	page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('hmm:outbox')));
+
 async function sendDraft(page: Page) {
 	await part(page, 'review').click();
 	await part(page, 'send').click();
@@ -682,7 +700,7 @@ test('a failed send is queued, shown with its error and retried manually', async
 	await expect(part(page, 'history')).toContainText('Sent');
 	await expect(part(page, 'launcher-count')).toHaveCount(0);
 	expect((await received(request))[0]?.comment).toBe('sent while the server was down');
-	expect(await page.evaluate(() => localStorage.getItem('hmm:outbox:demo'))).toBeNull();
+	expect(await savedReports(page)).toEqual([]);
 
 	await part(page, 'back').click();
 	await expect(part(page, 'pending-note')).toHaveCount(0);
@@ -734,7 +752,7 @@ test('a request that never reaches the server is explained and can be discarded'
 	await expect(part(page, 'pending')).toHaveCount(0);
 	await expect(part(page, 'retry-all')).toHaveCount(0);
 	await expect(part(page, 'history')).toHaveAttribute('data-state', 'discarded');
-	expect(await page.evaluate(() => localStorage.getItem('hmm:outbox:blocked'))).toBeNull();
+	expect(await savedReports(page)).toEqual([]);
 });
 
 test('reports queued by an older version are sent on the next visit', async ({ page, request }) => {
@@ -757,7 +775,8 @@ test('reports queued by an older version are sent on the next visit', async ({ p
 	await page.reload();
 	await expect.poll(async () => (await received(request)).length).toBe(1);
 	expect((await received(request))[0]?.id).toBe('legacy-1');
-	expect(await page.evaluate(() => localStorage.getItem('hmm:outbox:demo'))).toBeNull();
+	await expect.poll(() => savedReports(page)).toEqual([]);
+	expect(await legacyKeys(page)).toEqual([]);
 	await part(page, 'launcher').click();
 	await part(page, 'show-activity').click();
 	await expect(part(page, 'history')).toContainText('queued by 0.9.0');
@@ -794,7 +813,7 @@ test('a queued report the server later rejects is shown as rejected, not sent', 
 	await expect(part(page, 'history-error')).toHaveText(
 		'The server answered 507. storage budget reached',
 	);
-	expect(await page.evaluate(() => localStorage.getItem('hmm:outbox:later'))).toBeNull();
+	expect(await savedReports(page)).toEqual([]);
 });
 
 test('a permanently rejected send keeps the draft and says so', async ({ page }) => {
@@ -814,7 +833,7 @@ test('a permanently rejected send keeps the draft and says so', async ({ page })
 	await expect(part(page, 'error')).toHaveText("This app can't send feedback right now.");
 	await part(page, 'back').click();
 	await expect(part(page, 'comment')).toHaveValue('keep me');
-	expect(await page.evaluate(() => localStorage.getItem('hmm:outbox:bare'))).toBeNull();
+	expect(await savedReports(page)).toEqual([]);
 });
 
 test('a host transport, context and beforeSend shape what is sent', async ({ page, request }) => {
@@ -973,7 +992,7 @@ test('a server rejection is explained to the user and in the console', async ({ 
 	expect(logged[0]).toContain('http://localhost:4188');
 	expect(logged[0]).toContain('403');
 	expect(logged[0]).toContain('unknown project');
-	expect(await page.evaluate(() => localStorage.getItem('hmm:outbox:eql'))).toBeNull();
+	expect(await savedReports(page)).toEqual([]);
 });
 
 test('a component with invalid options logs once and renders nothing', async ({ page }) => {

@@ -21,7 +21,10 @@ export type Options = {
 	position?: 'bottom-right' | 'bottom-left';
 	/** Replaces the icon and label inside the built-in launcher. */
 	launcherContent?: Snippet;
+	/** Texts, or functions called on every render, such as Paraglide messages. */
 	labels?: Partial<Labels>;
+	/** `false` stores nothing on the device: a report that could not be sent stays in the panel. */
+	outbox?: boolean;
 	onSent?: (envelope: Envelope) => void;
 };
 
