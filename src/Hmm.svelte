@@ -582,6 +582,48 @@
 		hide();
 	}
 
+	const MOD_ENTER = 'Meta+Enter Control+Enter';
+	const modEnterHint = /mac|iphone|ipad/i.test(globalThis.navigator?.platform ?? '')
+		? '⌘↵'
+		: 'Ctrl+↵';
+	let advancing = false;
+
+	async function advance() {
+		if (advancing) return;
+		if (view === 'done') return hide();
+		const from = view;
+		advancing = true;
+		try {
+			await (from === 'review' ? send() : review());
+		} finally {
+			advancing = false;
+		}
+		if (view === from) return;
+		await tick();
+		const active = document.activeElement;
+		if (active && active !== document.body && !host?.contains(active)) return;
+		// The control that had the focus is gone. Without this the next shortcut would go to the page.
+		panelEl?.focus({ preventScroll: true });
+		holding = false;
+	}
+
+	function onModEnter(event: KeyboardEvent) {
+		if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
+		if (event.altKey || event.shiftKey || event.isComposing) return;
+		if (!open || picking || view === 'activity') return;
+		if (!panelEl?.contains(event.target as Node)) return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (!event.repeat) void advance();
+	}
+
+	$effect(() => {
+		const node = host;
+		if (!node) return;
+		node.addEventListener('keydown', onModEnter, true);
+		return () => node.removeEventListener('keydown', onModEnter, true);
+	});
+
 	$effect(() => {
 		if (open)
 			untrack(() => {
@@ -619,7 +661,8 @@
 	$effect(() => {
 		if (!open || view !== 'done' || !delivered || holding) return;
 		const timeout = window.setTimeout(() => {
-			const idle = !document.activeElement || document.activeElement === document.body;
+			const active = document.activeElement;
+			const idle = !active || active === document.body || active === panelEl;
 			close(idle);
 		}, AUTO_CLOSE_MS);
 		return () => clearTimeout(timeout);
@@ -780,6 +823,7 @@
 				class:dropping
 				bind:this={panelEl}
 				role="presentation"
+				tabindex="-1"
 				ondragover={onDragOver}
 				ondragleave={onDragLeave}
 				onpointermove={() => (holding = true)}
@@ -867,7 +911,7 @@
 							>
 								{L.back}
 							</Button>
-							<Button variant="primary" data-id="send" loading={busy === 'send'} onclick={send}>
+							<Button variant="primary" data-id="send" aria-keyshortcuts={MOD_ENTER} title={modEnterHint} loading={busy === 'send'} onclick={send}>
 								{L.send}
 							</Button>
 						</footer>
@@ -894,7 +938,7 @@
 									{L.activity}
 								</Button>
 							{/if}
-							<Button variant="primary" data-id="done" onclick={hide}>{L.done}</Button>
+							<Button variant="primary" data-id="done" aria-keyshortcuts={MOD_ENTER} title={modEnterHint} onclick={hide}>{L.done}</Button>
 						</footer>
 					{:else if view === 'activity'}
 						<div class="body" data-id="activity">
@@ -1089,7 +1133,7 @@
 							>
 								{L.discard}
 							</Button>
-							<Button variant="primary" data-id="review" disabled={!!busy || empty} onclick={review}>
+							<Button variant="primary" data-id="review" aria-keyshortcuts={MOD_ENTER} title={modEnterHint} disabled={!!busy || empty} onclick={review}>
 								{L.review}
 							</Button>
 						</footer>
@@ -1130,6 +1174,9 @@
 		display: contents;
 		--z: var(--hmm-z-index, var(--z-toast, 300));
 		--z-top: var(--hmm-z-index-raised, 2147483000);
+	}
+	.panel:focus {
+		outline: none;
 	}
 	.panel {
 		position: fixed;

@@ -153,6 +153,90 @@ test('Escape cancels a selection and then closes the panel', async ({ page }) =>
 	await expect(part(page, 'launcher')).toBeVisible();
 });
 
+test.describe('Mod+Enter', () => {
+	const hostEnters = (page: Page) =>
+		page.evaluate(() => (window as unknown as { hostEnters: number }).hostEnters);
+
+	test.beforeEach(async ({ page }) => {
+		await page.goto('/');
+		await page.evaluate(() => {
+			const w = window as unknown as { hostEnters: number };
+			w.hostEnters = 0;
+			const composer = document.createElement('textarea');
+			composer.id = 'composer';
+			document.body.prepend(composer);
+			window.addEventListener('keydown', (e) => {
+				if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) w.hostEnters++;
+			});
+		});
+		await part(page, 'launcher').click();
+	});
+
+	for (const mod of ['Control', 'Meta'])
+		test(`${mod}+Enter reviews, sends and closes, and never reaches the page`, async ({
+			page,
+			request,
+		}) => {
+			await part(page, 'comment').fill('sent from the keyboard');
+			await page.keyboard.press('Enter');
+			await expect(part(page, 'comment')).toHaveValue('sent from the keyboard\n');
+			await page.keyboard.press(`${mod}+Enter`);
+			await expect(part(page, 'said')).toBeVisible();
+			await page.keyboard.press(`${mod}+Enter`);
+			await expect(part(page, 'message')).toHaveText('Your feedback was sent.');
+			expect(await received(request)).toHaveLength(1);
+			await page.keyboard.press(`${mod}+Enter`);
+			await expect(part(page, 'panel')).toBeHidden();
+			await expect(part(page, 'launcher')).toBeFocused();
+			expect(await hostEnters(page)).toBe(0);
+		});
+
+	test('the page keeps its own shortcut while the focus is outside the panel', async ({ page }) => {
+		await part(page, 'comment').fill('still a draft');
+		await page.locator('#composer').focus();
+		await page.keyboard.press('Control+Enter');
+		await expect(part(page, 'comment')).toBeVisible();
+		expect(await hostEnters(page)).toBe(1);
+	});
+
+	test('does nothing with an empty report or on key repeat', async ({ page, request }) => {
+		await part(page, 'comment').press('Control+Enter');
+		await expect(part(page, 'review')).toBeDisabled();
+		await expect(part(page, 'comment')).toBeVisible();
+
+		await part(page, 'comment').fill('held down');
+		await page.keyboard.down('Control');
+		await page.keyboard.down('Enter');
+		await expect(part(page, 'said')).toBeVisible();
+		await page.keyboard.down('Enter');
+		await page.keyboard.down('Enter');
+		await page.keyboard.up('Enter');
+		await page.keyboard.up('Control');
+		await page.waitForTimeout(300);
+		await expect(part(page, 'said')).toBeVisible();
+		expect(await received(request)).toHaveLength(0);
+	});
+
+	test('does nothing while an element is being picked', async ({ page }) => {
+		await part(page, 'comment').fill('picking');
+		await part(page, 'pick').click();
+		await expect(part(page, 'panel')).toBeHidden();
+		await page.keyboard.press('Control+Enter');
+		await page.keyboard.press('Escape');
+		await expect(part(page, 'comment')).toHaveValue('picking');
+	});
+
+	test('the done view still closes by itself after a keyboard send', async ({ page }) => {
+		await part(page, 'comment').fill('closes by itself');
+		await page.keyboard.press('Control+Enter');
+		await expect(part(page, 'said')).toBeVisible();
+		await page.keyboard.press('Control+Enter');
+		await expect(part(page, 'result')).toContainText('Thanks!');
+		await expect(part(page, 'panel')).toBeHidden({ timeout: 6_000 });
+		await expect(part(page, 'launcher')).toBeFocused();
+	});
+});
+
 test('a viewport screenshot is attached at the viewport size', async ({ page, request }) => {
 	await page.goto('/');
 	await part(page, 'launcher').click();
