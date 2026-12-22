@@ -29,6 +29,7 @@
 		type Envelope,
 		type Item,
 		LIMITS,
+		imageChars,
 		validateEnvelope,
 	} from './envelope.ts';
 	import { describeElement, labelOf } from './inspect.ts';
@@ -48,9 +49,9 @@
 	import { LABELS, type Labels } from './labels.ts';
 	import { followModals } from './modal-layer.ts';
 	import { loadSpot, saveSpot, spotKey } from './placement-store.ts';
-	import { elementAt } from './picker.ts';
+	import { elementAt, type Step, stepFrom } from './picker.ts';
 	import { redactEnvelope } from './redact.ts';
-	import { capture, fromFile, preload, type Shot } from './shot.ts';
+	import { capture, fromFile, preload, type Shot, TooLarge } from './shot.ts';
 	import {
 		BACKOFF_CAP,
 		discard as discardPending,
@@ -292,6 +293,13 @@
 		part(`[data-item="${id}"]`)?.focus();
 	}
 
+	const STEPS: Record<string, Step> = {
+		Tab: 'next',
+		ArrowUp: 'parent',
+		ArrowDown: 'child',
+	};
+	let candidate: Element | null = null;
+
 	function beginPick() {
 		if (busy) return;
 		error = draft.items.length >= LIMITS.items ? L.full : '';
@@ -300,8 +308,30 @@
 
 	function onMove(event: MouseEvent) {
 		if (!host) return;
-		outline =
-			elementAt(document, host, event.clientX, event.clientY)?.getBoundingClientRect() ?? null;
+		candidate = elementAt(document, host, event.clientX, event.clientY);
+		outline = candidate?.getBoundingClientRect() ?? null;
+	}
+
+	function onPickKey(event: KeyboardEvent) {
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		const step = event.key === 'Tab' && event.shiftKey ? 'previous' : STEPS[event.key];
+		if (!step && event.key !== 'Escape' && event.key !== 'Enter') return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.key === 'Escape') {
+			picking = false;
+			void tick().then(() => part('[data-id="pick"]')?.focus());
+		} else if (step && host) {
+			const scope = host.closest('dialog') ?? document.body;
+			candidate = stepFrom(candidate, step, scope, host);
+			candidate?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+			outline = candidate?.getBoundingClientRect() ?? null;
+			status = candidate ? labelOf(describeElement(candidate)) : '';
+		} else if (candidate && !event.repeat) {
+			const target = candidate;
+			picking = false;
+			void addElement(target);
+		}
 	}
 
 	function onPick(event: MouseEvent) {
@@ -323,17 +353,21 @@
 			target: describeElement(target),
 		};
 		busy = 'capture';
+		error = '';
 		if (draft.attachments.length < LIMITS.attachments) {
 			try {
-				item.attachment = attach(await capture(window, target, host));
+				item.attachment = attach(await capture(window, target, host, roomLeft()));
 			} catch (err) {
 				console.warn('[hmm] screenshot failed', err);
+				if (err instanceof TooLarge) error = L.tooLarge;
 			}
 		}
 		draft.items.push(item);
 		busy = '';
 		await focusItem(item.id);
 	}
+
+	const roomLeft = () => LIMITS.attachmentsChars - imageChars(draft.attachments);
 
 	function roomForImage() {
 		error =
@@ -355,7 +389,7 @@
 			added = true;
 		} catch (err) {
 			console.warn('[hmm] image failed', err);
-			error = failed;
+			error = err instanceof TooLarge ? L.tooLarge : failed;
 		}
 		busy = '';
 		return added;
@@ -363,12 +397,12 @@
 
 	function addShot() {
 		const exclude = host;
-		if (exclude) void addImage(() => capture(window, null, exclude), L.shotFailed);
+		if (exclude) void addImage(() => capture(window, null, exclude, roomLeft()), L.shotFailed);
 	}
 
 	async function addFiles(files: File[]) {
 		for (const file of files) {
-			if (!(await addImage(() => fromFile(file), L.uploadFailed))) return;
+			if (!(await addImage(() => fromFile(file, roomLeft()), L.uploadFailed))) return;
 		}
 	}
 
@@ -432,7 +466,8 @@
 				if (check.ok) pending = envelope;
 				else {
 					console.warn('[hmm] invalid report', check.errors);
-					error = L.failed;
+					error =
+						imageChars(envelope.attachments) > LIMITS.attachmentsChars ? L.tooLarge : L.failed;
 				}
 			}
 		} catch (err) {
@@ -482,7 +517,7 @@
 				finish(false);
 			} else {
 				busy = '';
-				error = retryable ? L.failed : L.rejected;
+				error = retryable ? L.failed : reason.status === 413 ? L.tooLarge : L.rejected;
 			}
 			return;
 		}
@@ -643,16 +678,13 @@
 
 	$effect(() => {
 		if (!picking) return;
-		const cancel = (event: KeyboardEvent) => {
-			if (event.key !== 'Escape') return;
-			event.preventDefault();
-			event.stopPropagation();
-			picking = false;
-		};
-		document.addEventListener('keydown', cancel, true);
+		candidate = null;
+		void tick().then(() => part('[data-id="glass"]')?.focus({ preventScroll: true }));
+		document.addEventListener('keydown', onPickKey, true);
 		return () => {
-			document.removeEventListener('keydown', cancel, true);
+			document.removeEventListener('keydown', onPickKey, true);
 			outline = null;
+			candidate = null;
 		};
 	});
 
@@ -1153,10 +1185,18 @@
 		</div>
 
 		{#if picking}
-			<div class="glass" role="presentation" onmousemove={onMove} onclick={onPick}></div>
+			<div
+				class="glass"
+				role="presentation"
+				tabindex="-1"
+				data-id="glass"
+				onmousemove={onMove}
+				onclick={onPick}
+			></div>
 			{#if outline}
 				<div
 					class="outline"
+					data-id="outline"
 					style:transform="translate({outline.left}px, {outline.top}px)"
 					style:width="{outline.width}px"
 					style:height="{outline.height}px"
@@ -1175,7 +1215,8 @@
 		--z: var(--hmm-z-index, var(--z-toast, 300));
 		--z-top: var(--hmm-z-index-raised, 2147483000);
 	}
-	.panel:focus {
+	.panel:focus,
+	.glass:focus {
 		outline: none;
 	}
 	.panel {

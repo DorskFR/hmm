@@ -5,7 +5,17 @@ type SvelteMeta = { loc?: { file: string; line: number; column?: number } };
 const SCOPED_CLASS = /^(svelte|s)-[\w-]{5,}$/;
 const HOOK_ATTRS = ['data-testid', 'data-test'];
 const KEPT_ATTRS = ['role', 'aria-label', 'href', 'name', 'type', 'title', 'alt'];
-const SECRET_FIELD = 'input[type="password" i], [autocomplete^="cc-" i]';
+
+/** Fields whose content must never leave the page, in text or in a picture. */
+export const SECRET_FIELD = [
+	'input[type="password" i]',
+	...['cc-', 'current-password', 'new-password', 'one-time-code'].map(
+		(token) => `[autocomplete*="${token}" i]`,
+	),
+].join(', ');
+
+/** A region the host marked as private. */
+export const MASK = '[data-hmm-mask]';
 
 function sourceOf(el: Element): Target['source'] {
 	for (let node: Element | null = el; node; node = node.parentElement) {
@@ -56,6 +66,11 @@ const squash = (text: string, max: number) => {
 function safeHtml(el: Element): string {
 	if (el.matches(SECRET_FIELD) || el.querySelector(SECRET_FIELD)) return '';
 	const clone = el.cloneNode(true) as Element;
+	for (const node of clone.querySelectorAll(MASK)) {
+		node.replaceChildren();
+		for (const name of node.getAttributeNames())
+			if (name !== 'class' && name !== 'data-hmm-mask') node.removeAttribute(name);
+	}
 	const all = [clone, ...clone.querySelectorAll('*')];
 	for (const node of all) {
 		const name = node.localName;
@@ -68,9 +83,22 @@ function safeHtml(el: Element): string {
 	return squash(clone.outerHTML, 1000);
 }
 
+function textOf(el: Element): string {
+	// biome-ignore lint/performance/useDomNodeTextContent: innerText leaves out hidden text
+	if (!el.querySelector(MASK)) return (el as HTMLElement).innerText ?? el.textContent ?? '';
+	const words: string[] = [];
+	const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+		const parent = node.parentElement;
+		if (parent && !parent.closest(MASK) && parent.checkVisibility()) words.push(node.data);
+	}
+	return words.join(' ');
+}
+
 export function describeElement(el: Element): Target {
+	const masked = !!el.closest(MASK);
 	const attrs: Record<string, string> = {};
-	for (const a of [...el.attributes].slice(0, 30)) {
+	for (const a of masked ? [] : [...el.attributes].slice(0, 30)) {
 		if ((a.name.startsWith('data-') || KEPT_ATTRS.includes(a.name)) && a.name.length <= 80)
 			attrs[a.name] = a.value.slice(0, 200);
 	}
@@ -78,9 +106,8 @@ export function describeElement(el: Element): Target {
 	const target: Target = {
 		selector: selectorOf(el),
 		tag: el.localName.slice(0, 80),
-		// biome-ignore lint/performance/useDomNodeTextContent: innerText leaves out hidden text
-		text: squash((el as HTMLElement).innerText ?? el.textContent ?? '', 200),
-		html: safeHtml(el),
+		text: masked ? '' : squash(textOf(el), 200),
+		html: masked ? '' : safeHtml(el),
 		attrs,
 		rect: {
 			x: Math.round(r.x),

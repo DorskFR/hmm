@@ -10,6 +10,8 @@ export const LIMITS = {
 	items: 20,
 	attachments: 10,
 	attachmentChars: 2_800_000,
+	/** All images together, so that a report with its text stays under 8 MiB. */
+	attachmentsChars: 7_200_000,
 	attachmentSide: 8192,
 	contextChars: 16_000,
 	contextKeys: 50,
@@ -87,6 +89,9 @@ export type Envelope = {
 	items: Item[];
 	attachments: Attachment[];
 };
+
+export const imageChars = (attachments: readonly Attachment[]) =>
+	attachments.reduce((sum, a) => sum + a.data.length, 0);
 
 export type Validation = { ok: true; envelope: Envelope } | { ok: false; errors: string[] };
 
@@ -313,6 +318,13 @@ export function validateEnvelope(data: unknown): Validation {
 			ids.add(id);
 		}
 	});
+
+	const total = attachments?.reduce((sum: number, a) => {
+		const data = (a as Obj | null)?.data;
+		return sum + (typeof data === 'string' ? data.length : 0);
+	}, 0);
+	if ((total ?? 0) > LIMITS.attachmentsChars)
+		c.fail('envelope.attachments', `must hold at most ${LIMITS.attachmentsChars} characters`);
 
 	const items = c.array(e.items, 'envelope.items', LIMITS.items);
 	items?.forEach((item, i) => {

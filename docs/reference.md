@@ -374,8 +374,12 @@ a browser reads an `href`), so render other URLs as links only after checking th
   keys, `password=`-style pairs and the `value` of form fields with a secret-looking `name`. URLs
   lose their credentials and secret-looking query parameters. `redactText`, `redactUrl` and `redactEnvelope` are exported.
 - The HTML of an element leaves out hidden inputs, input and option values and textarea
-  contents. It is not recorded at all when the element is, or contains, a password or card field.
-- Screenshots and added images cannot be scrubbed. They are shown in the review and each one can be removed.
+  contents. It is not recorded at all when the element is, or contains, a password, one-time code
+  or card field.
+- In screenshots those fields are drawn as plain grey blocks. Other fields show what is typed in
+  them. Put `data-hmm-mask` on anything else that must never leave the page: it becomes a grey
+  block in screenshots, and its text and attributes are left out of the report.
+- The rest of a screenshot, and added images, cannot be scrubbed. They are shown in the review and each one can be removed.
 
 ## Limitations
 
@@ -387,6 +391,10 @@ a browser reads an `href`), so render other URLs as links only after checking th
 - Screenshots are rendered from the DOM, not captured from the screen. Cross-origin images without
   CORS, `<video>`, and canvases tainted by cross-origin content come out blank. To attach what
   the screen really shows, the user can add an image file, such as a screenshot taken by the OS.
+- All images of a report together hold at most 7.2 million base64 characters, so that a report stays
+  under 8 MiB. An image that would go over is scaled down, or refused with a message. A server or
+  relay with a smaller body limit (`HMM_MAX_BODY_BYTES` in hmm-server) answers 413, which the panel
+  explains the same way.
 - Added images are re-encoded as PNG, downscaled to at most 1600 px on their longest side, and
   sent as `screenshot` items.
 - A strict Content Security Policy must allow `data:` in `img-src` for the thumbnails.
