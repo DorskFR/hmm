@@ -1,4 +1,2 @@
 #!/bin/sh
-set -e
-npm run check
-npm test
+exec $(command -v gate-once && echo --pushed --) .githooks/gate
