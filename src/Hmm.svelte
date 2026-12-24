@@ -153,6 +153,7 @@
 	};
 	let outbox = $state.raw<Pending[]>([]);
 	let history = $state.raw<Logged[]>([]);
+	const settled = $derived(history.filter((h) => !outbox.some((e) => e.envelope.id === h.id)));
 	let failure = $state.raw<SendFailure | null>(null);
 	let retrying = $state<string | null>(null);
 	let chain = Promise.resolve();
@@ -1044,10 +1045,10 @@
 									{/each}
 								</Stack>
 							{/if}
-							{#if history.length}
+							{#if settled.length}
 								<Stack gap="var(--sp-2)">
 									<Text weight="medium">{L.historyTitle}</Text>
-									{#each history as record (record.id)}
+									{#each settled as record (record.id)}
 										{@const look = STATES[record.state]}
 										<div class="logged" data-id="history" data-state={record.state}>
 											<Cluster wrap={false}>
@@ -1055,7 +1056,7 @@
 												<Text truncate grow>{record.excerpt || L.noComment}</Text>
 												<Text tone="muted" size="sm" numeric>{when(record.at)}</Text>
 											</Cluster>
-											{#if record.error && record.state !== 'pending'}
+											{#if record.error}
 												<Text as="p" tone="muted" size="sm" wrap="anywhere" data-id="history-error">
 													{failureText(record.error)}
 												</Text>
@@ -1173,7 +1174,7 @@
 										</Button>
 									{/snippet}
 								</Callout>
-							{:else if history.length}
+							{:else if settled.length}
 								<Cluster>
 									<Button
 										variant="link"

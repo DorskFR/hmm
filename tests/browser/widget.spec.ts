@@ -695,7 +695,7 @@ test('a failed send is queued, shown with its error and retried manually', async
 	await expect(part(page, 'pending-meta')).toContainText('Attempts: 1');
 	await expect(part(page, 'pending-meta')).toContainText('Next try');
 	await expect(part(page, 'pending-error')).toHaveText('The server answered 503. unavailable');
-	await expect(part(page, 'history')).toHaveAttribute('data-state', 'pending');
+	await expect(part(page, 'history')).toHaveCount(0);
 
 	await part(page, 'retry').click();
 	await expect(part(page, 'pending')).toHaveCount(0);
@@ -809,7 +809,7 @@ test('a queued report the server later rejects is shown as rejected, and stays',
 	await sendDraft(page);
 	await part(page, 'show-activity').click();
 	await part(page, 'retry-all').click();
-	await expect(part(page, 'history')).toHaveAttribute('data-state', 'rejected');
+	await expect(part(page, 'history')).toHaveCount(0);
 	await expect(part(page, 'pending')).toHaveCount(1);
 	await expect(part(page, 'refused')).toHaveText('Rejected');
 	await expect(part(page, 'pending-error')).toHaveText(
