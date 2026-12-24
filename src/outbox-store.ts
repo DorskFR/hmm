@@ -59,7 +59,7 @@ export function idbOutbox(project: string): OutboxStore {
 	}
 
 	async function write(work: (store: IDBObjectStore) => void) {
-		const tx = (await database()).transaction(STORE, 'readwrite');
+		const tx = (await database()).transaction(STORE, 'readwrite', { durability: 'strict' });
 		const finished = done(tx);
 		work(tx.objectStore(STORE));
 		await finished;

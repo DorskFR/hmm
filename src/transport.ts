@@ -43,6 +43,8 @@ export function retryAfterOf(value: string | null, now = Date.now()): number | u
 	return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 }
 
+/** Long enough for a full report on a slow line; without it a silent server blocks every retry. */
+const SEND_TIMEOUT = 180_000;
 const PERMANENT_5XX = new Set([501, 505, 507, 508]);
 
 export function httpTransport(endpoint: string, projectKey: string): Transport {
@@ -55,14 +57,20 @@ export function httpTransport(endpoint: string, projectKey: string): Transport {
 				headers: { 'content-type': 'application/json', 'x-hmm-key': projectKey },
 				body: JSON.stringify(envelope),
 				credentials: 'omit',
+				signal: AbortSignal.timeout(SEND_TIMEOUT),
 			});
 		} catch (err) {
 			throw new SendError(err instanceof Error ? err.message : String(err), true, {
 				network: true,
 			});
 		}
-		if (res.ok) return;
 		const { status } = res;
+		if (res.ok) {
+			// A gateway or sign-in page in front of the server can answer 200 without passing it on.
+			if (!/^text\/html\b/i.test(res.headers.get('content-type') ?? '')) return;
+			const detail = 'A web page came back instead of a confirmation.';
+			throw new SendError(detail, true, { status, detail });
+		}
 		const retryable =
 			(status >= 500 && !PERMANENT_5XX.has(status)) || status === 408 || status === 429;
 		const detail = await detailOf(res);
@@ -97,28 +105,35 @@ export type Pending = {
 	triedAt?: number;
 	nextAt?: number;
 	error?: SendFailure;
+	/** The server's last answer was a refusal, not a failure. */
+	refused?: boolean;
 };
 
 export type Outcome = {
-	state: 'sent' | 'rejected' | 'expired';
+	/** A `rejected` report is still in the outbox. */
+	state: 'sent' | 'rejected';
 	envelope: Envelope;
 	error?: SendFailure;
 };
 
-export const OUTBOX_MAX = 5;
-export const MAX_ATTEMPTS = 10;
-export const MAX_500_ATTEMPTS = 3;
-export const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+export const OUTBOX_MAX = 20;
+/** How long the other tabs leave a stored report to the panel that is sending it. */
+export const SEND_LEASE = SEND_TIMEOUT + 60_000;
 const BACKOFF_BASE = 30_000;
 export const BACKOFF_CAP = 15 * 60_000;
-const RETRY_AFTER_CAP = 60 * 60_000;
+const HOUR = 60 * 60_000;
+const RETRY_AFTER_CAP = HOUR;
 
 export const backoff = (attempts: number) =>
 	Math.min(BACKOFF_CAP, BACKOFF_BASE * 2 ** Math.max(0, attempts - 1));
 
+/** Refusals can end too: a full budget is raised, a missing project is added. */
+export const refusedBackoff = (attempts: number) =>
+	Math.min(24 * HOUR, HOUR * 2 ** Math.max(0, attempts - 1));
+
 const delayOf = (attempts: number, err: unknown) =>
 	Math.max(
-		backoff(attempts),
+		isRetryable(err) ? backoff(attempts) : refusedBackoff(attempts),
 		Math.min(RETRY_AFTER_CAP, (err instanceof SendError && err.retryAfter) || 0),
 	);
 
@@ -149,6 +164,7 @@ function entryOf(raw: unknown, now: number): Pending | null {
 	if (finite(r.nextAt)) entry.nextAt = r.nextAt;
 	const error = failureFrom(r.error);
 	if (error) entry.error = error;
+	if (r.refused === true) entry.refused = true;
 	return entry;
 }
 
@@ -171,23 +187,41 @@ const edit = (store: OutboxStore, id: string, change: (e: Pending) => Pending | 
 		})
 		.catch(() => {});
 
+function failed(entry: Pending, err: unknown, now: number): Pending {
+	const { refused: _, ...rest } = entry;
+	const attempts = entry.attempts + 1;
+	return {
+		...rest,
+		attempts,
+		triedAt: now,
+		nextAt: now + delayOf(attempts, err),
+		error: failureOf(err),
+		...(isRetryable(err) ? {} : { refused: true }),
+	};
+}
+
+async function put(store: OutboxStore, entry: Pending, now: number): Promise<boolean> {
+	if ((await readOutbox(store, now)).length >= OUTBOX_MAX) return false;
+	return store.add(entry);
+}
+
 /** Stores a report whose send just failed with `err`. False when the outbox is full or cannot be written. */
-export async function enqueue(
+export function enqueue(
 	store: OutboxStore,
 	envelope: Envelope,
 	err?: unknown,
 	now = Date.now(),
 ): Promise<boolean> {
-	if ((await readOutbox(store, now)).length >= OUTBOX_MAX) return false;
 	const entry: Pending = { envelope, queuedAt: now, attempts: 0 };
-	if (err !== undefined) {
-		entry.attempts = 1;
-		entry.triedAt = now;
-		entry.nextAt = now + delayOf(1, err);
-		entry.error = failureOf(err);
-	}
-	return store.add(entry);
+	return put(store, err === undefined ? entry : failed(entry, err, now), now);
 }
+
+/** Stores a report that is about to be sent, so that a reload or a crash meanwhile cannot lose it. */
+export const reserve = (store: OutboxStore, envelope: Envelope, now = Date.now()) =>
+	put(store, { envelope, queuedAt: now, attempts: 0, nextAt: now + SEND_LEASE }, now);
+
+export const postpone = (store: OutboxStore, id: string, err: unknown, now = Date.now()) =>
+	edit(store, id, (entry) => failed(entry, err, now));
 
 export const discard = (store: OutboxStore, id: string) => edit(store, id, () => null);
 
@@ -219,52 +253,30 @@ export async function adoptLegacy(
 export type FlushOptions = {
 	force?: boolean;
 	only?: string;
+	/** Left alone: another send of this report is under way. */
+	except?: string;
 	now?: () => number;
 };
 
-/** Sends every due entry; a failing entry never blocks the ones after it. */
+/** Sends every due entry; a failing entry stays and never blocks the ones after it. */
 export async function flush(
 	store: OutboxStore,
 	transport: Transport,
-	{ force = false, only, now = Date.now }: FlushOptions = {},
+	{ force = false, only, except, now = Date.now }: FlushOptions = {},
 ): Promise<Outcome[]> {
 	const outcomes: Outcome[] = [];
-	const drop = async (outcome: Outcome) => {
-		await discard(store, outcome.envelope.id);
-		outcomes.push(outcome);
-	};
-	for (const entry of await readOutbox(store, now())) {
-		const { envelope } = entry;
-		if (only && envelope.id !== only) continue;
-		if (now() - entry.queuedAt > MAX_AGE) {
-			await drop({ state: 'expired', envelope, error: entry.error });
-			continue;
-		}
-		if (!force && (entry.nextAt ?? 0) > now()) continue;
+	for (const { envelope, nextAt = 0 } of await readOutbox(store, now())) {
+		if ((only && envelope.id !== only) || envelope.id === except) continue;
+		if (!force && nextAt > now()) continue;
 		try {
 			await transport(envelope);
 		} catch (err) {
-			const error = failureOf(err);
-			if (!isRetryable(err)) {
-				await drop({ state: 'rejected', envelope, error });
-				continue;
-			}
-			const attempts = entry.attempts + 1;
-			if (attempts >= (error.status === 500 ? MAX_500_ATTEMPTS : MAX_ATTEMPTS)) {
-				await drop({ state: 'expired', envelope, error });
-				continue;
-			}
-			const at = now();
-			await edit(store, envelope.id, (e) => ({
-				...e,
-				attempts,
-				triedAt: at,
-				nextAt: at + delayOf(attempts, err),
-				error,
-			}));
+			await postpone(store, envelope.id, err, now());
+			if (!isRetryable(err)) outcomes.push({ state: 'rejected', envelope, error: failureOf(err) });
 			continue;
 		}
-		await drop({ state: 'sent', envelope });
+		await discard(store, envelope.id);
+		outcomes.push({ state: 'sent', envelope });
 	}
 	return outcomes;
 }

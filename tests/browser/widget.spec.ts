@@ -2,6 +2,7 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
 import type { Envelope } from '../../src/envelope.ts';
 import { VERSION } from '../../src/version.ts';
 
+const ORIGIN = `http://localhost:${process.env.HMM_TEST_PORT ?? 4188}`;
 const part = (page: Page, id: string) => page.locator(`[data-hmm] [data-id="${id}"]`);
 const received = async (request: APIRequestContext): Promise<Envelope[]> =>
 	(await request.get('/__reports')).json();
@@ -58,7 +59,7 @@ test('a comment is reviewed, sent and received as a valid report', async ({ page
 	await part(page, 'review').click();
 	await expect(part(page, 'subtitle')).toHaveText('This is everything that will be sent.');
 	await expect(part(page, 'said')).toHaveText('The price is hard to read');
-	await expect(part(page, 'review-body')).toContainText('localhost:4188');
+	await expect(part(page, 'review-body')).toContainText(new URL(ORIGIN).host);
 	await part(page, 'raw').getByRole('button').click();
 	await expect(part(page, 'raw').getByText('"appVersion": "1.2.3"')).toBeVisible();
 	expect(await received(request)).toHaveLength(0);
@@ -79,7 +80,7 @@ test('a comment is reviewed, sent and received as a valid report', async ({ page
 		comment: 'The price is hard to read',
 		client: { name: '@dorsk/hmm' },
 		context: { app: 'demo-shop', appVersion: '1.2.3' },
-		page: { url: 'http://localhost:4188/', title: 'hmm demo shop', viewport: { width: 1280 } },
+		page: { url: `${ORIGIN}/`, title: 'hmm demo shop', viewport: { width: 1280 } },
 		items: [],
 		attachments: [],
 	});
@@ -123,7 +124,7 @@ test('selecting an element records it with a screenshot and does not click it', 
 	const item = report?.items[0];
 	expect(item).toMatchObject({
 		type: 'element',
-		url: 'http://localhost:4188/',
+		url: `${ORIGIN}/`,
 		comment: 'Make this bigger',
 		target: { selector: '#buy', tag: 'button', text: 'Add to cart', attrs: { type: 'button' } },
 	});
@@ -629,7 +630,7 @@ test('secrets are scrubbed before the review and never leave the page', async ({
 	expect(text).not.toContain('abcd1234secret');
 	expect(text).not.toContain('supersecretvalue');
 	expect(text).not.toContain('hunter2');
-	expect(report?.page?.url).toBe('http://localhost:4188/?access_token=redacted&q=1');
+	expect(report?.page?.url).toBe(`${ORIGIN}/?access_token=redacted&q=1`);
 	expect(report?.items[0]).toMatchObject({ target: { tag: 'input', html: '' } });
 });
 
@@ -675,7 +676,9 @@ test('a failed send is queued, shown with its error and retried manually', async
 	await part(page, 'launcher').click();
 	await part(page, 'comment').fill('sent while the server was down');
 	await sendDraft(page);
-	await expect(part(page, 'message')).toContainText('saved and will be sent automatically');
+	await expect(part(page, 'message')).toContainText(
+		'saved on this device and will be sent automatically',
+	);
 	await expect(part(page, 'result')).toContainText('Saved for later');
 	await expect(part(page, 'reason')).toHaveText('The server answered 503. unavailable');
 	await expect(part(page, 'launcher-count')).toHaveText('1');
@@ -737,9 +740,7 @@ test('a request that never reaches the server is explained and can be discarded'
 	await part(page, 'launcher').click();
 	await part(page, 'comment').fill('blocked by the page');
 	await sendDraft(page);
-	await expect(part(page, 'reason')).toContainText(
-		"The request never reached the server. The page's Content-Security-Policy",
-	);
+	await expect(part(page, 'reason')).toContainText('No answer came back. The server may be down');
 	await expect(part(page, 'reason')).toContainText('(Failed to fetch)');
 	await expect(part(page, 'launcher')).toHaveAttribute('title', /1 waiting to send/);
 
@@ -747,7 +748,7 @@ test('a request that never reaches the server is explained and can be discarded'
 	await part(page, 'launcher').click();
 	await expect(part(page, 'pending-note')).toContainText('1 waiting to send');
 	await part(page, 'pending-note').getByRole('button').click();
-	await expect(part(page, 'pending-error')).toContainText('never reached the server');
+	await expect(part(page, 'pending-error')).toContainText('No answer came back');
 	await part(page, 'discard-pending').click();
 	await expect(part(page, 'pending')).toHaveCount(0);
 	await expect(part(page, 'retry-all')).toHaveCount(0);
@@ -783,7 +784,7 @@ test('reports queued by an older version are sent on the next visit', async ({ p
 	await expect(part(page, 'history')).toHaveAttribute('data-state', 'sent');
 });
 
-test('a queued report the server later rejects is shown as rejected, not sent', async ({
+test('a queued report the server later rejects is shown as rejected, and stays', async ({
 	page,
 }) => {
 	await page.goto('/bare.html');
@@ -808,20 +809,67 @@ test('a queued report the server later rejects is shown as rejected, not sent', 
 	await sendDraft(page);
 	await part(page, 'show-activity').click();
 	await part(page, 'retry-all').click();
-	await expect(part(page, 'pending')).toHaveCount(0);
 	await expect(part(page, 'history')).toHaveAttribute('data-state', 'rejected');
-	await expect(part(page, 'history-error')).toHaveText(
+	await expect(part(page, 'pending')).toHaveCount(1);
+	await expect(part(page, 'refused')).toHaveText('Rejected');
+	await expect(part(page, 'pending-error')).toHaveText(
 		'The server answered 507. storage budget reached',
 	);
-	expect(await savedReports(page)).toEqual([]);
+	expect(await savedReports(page)).toHaveLength(1);
 });
 
-test('a permanently rejected send keeps the draft and says so', async ({ page }) => {
+test('a send the server refuses is kept on the device and says so', async ({ page }) => {
 	await page.goto('/bare.html');
 	await page.evaluate(() => {
 		const { init, SendError } = (window as any).hmm;
 		init({
 			projectKey: 'bare',
+			transport: async () => {
+				throw new SendError('no', false, { status: 403, detail: 'unknown project' });
+			},
+		});
+	});
+	await part(page, 'launcher').click();
+	await part(page, 'comment').fill('keep me');
+	await sendDraft(page);
+	await expect(part(page, 'result')).toContainText('Not sent');
+	await expect(part(page, 'message')).toHaveText(
+		"This app can't send feedback right now. Your feedback stays on this device and is tried again from time to time.",
+	);
+	await expect(part(page, 'reason')).toHaveText('The server answered 403. unknown project');
+	await expect(part(page, 'launcher-count')).toHaveText('1');
+	expect(await savedReports(page)).toHaveLength(1);
+});
+
+test('a report that is too large goes back to the draft, to remove an image', async ({ page }) => {
+	await page.goto('/bare.html');
+	await page.evaluate(() => {
+		const { init, SendError } = (window as any).hmm;
+		init({
+			projectKey: 'bare',
+			transport: async () => {
+				throw new SendError('too large', false, { status: 413 });
+			},
+		});
+	});
+	await part(page, 'launcher').click();
+	await part(page, 'comment').fill('huge');
+	await sendDraft(page);
+	await expect(part(page, 'error')).toHaveText('The report is too large. Remove an image.');
+	await part(page, 'back').click();
+	await expect(part(page, 'comment')).toHaveValue('huge');
+	expect(await savedReports(page)).toEqual([]);
+});
+
+test('without an outbox a permanently rejected send keeps the draft and says so', async ({
+	page,
+}) => {
+	await page.goto('/bare.html');
+	await page.evaluate(() => {
+		const { init, SendError } = (window as any).hmm;
+		init({
+			projectKey: 'bare',
+			outbox: false,
 			transport: async () => {
 				throw new SendError('rejected', false);
 			},
@@ -833,7 +881,7 @@ test('a permanently rejected send keeps the draft and says so', async ({ page })
 	await expect(part(page, 'error')).toHaveText("This app can't send feedback right now.");
 	await part(page, 'back').click();
 	await expect(part(page, 'comment')).toHaveValue('keep me');
-	expect(await savedReports(page)).toEqual([]);
+	expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
 });
 
 test('a host transport, context and beforeSend shape what is sent', async ({ page, request }) => {
@@ -985,14 +1033,14 @@ test('a server rejection is explained to the user and in the console', async ({ 
 	await part(page, 'launcher').click();
 	await part(page, 'comment').fill('nobody will read this');
 	await sendDraft(page);
-	await expect(part(page, 'error')).toHaveText("This app can't send feedback right now.");
+	await expect(part(page, 'message')).toContainText("This app can't send feedback right now.");
 	const logged = errors.filter((e) => e.includes('[hmm]'));
 	expect(logged).toHaveLength(1);
 	expect(logged[0]).toContain('"eql"');
-	expect(logged[0]).toContain('http://localhost:4188');
+	expect(logged[0]).toContain(ORIGIN);
 	expect(logged[0]).toContain('403');
 	expect(logged[0]).toContain('unknown project');
-	expect(await savedReports(page)).toEqual([]);
+	expect(await savedReports(page)).toHaveLength(1);
 });
 
 test('a component with invalid options logs once and renders nothing', async ({ page }) => {
