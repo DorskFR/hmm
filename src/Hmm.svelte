@@ -549,7 +549,7 @@
 		}
 		if (from) await discardPending(from, envelope.id);
 		if (!retryable) note(envelope, 'rejected', reason);
-		error = retryable ? L.failed : tooLarge ? L.tooLarge : L.rejected;
+		error = retryable ? (store ? L.notSaved : L.failed) : tooLarge ? L.tooLarge : L.rejected;
 	}
 
 	export function show(corner?: Corner) {

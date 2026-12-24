@@ -178,6 +178,42 @@ test('a reload while the report is being sent loses nothing and leaves no second
 	expect(ids).toEqual([ids[0], ids[0]]);
 });
 
+test('with a full device the panel says so and keeps the words and the picture', async ({
+	page,
+	context,
+}) => {
+	await serve(page, reply(503, { error: 'storage unavailable' }));
+	await open(page);
+	const picture = Buffer.from(await noise(page), 'base64');
+	const devtools = await context.newCDPSession(page);
+	const quota = (quotaSize?: number) =>
+		devtools.send('Storage.overrideQuotaForOrigin', {
+			origin: new URL(page.url()).origin,
+			quotaSize,
+		});
+	await quota(500_000);
+	await part(page, 'launcher').click();
+	await addPicture(page, picture);
+	await part(page, 'comment').fill('no room for me');
+	await part(page, 'review').click();
+	await part(page, 'send').click();
+	await expect(part(page, 'error')).toContainText('could not be saved on this device');
+	await expect(part(page, 'launcher-count')).toHaveCount(0);
+	await part(page, 'back').click();
+	await expect(part(page, 'comment')).toHaveValue('no room for me');
+	await expect(page.locator('[data-hmm] [data-item]')).toHaveCount(1);
+
+	await open(page);
+	await part(page, 'launcher').click();
+	await expect(part(page, 'comment')).toHaveValue('no room for me');
+	await quota();
+	await part(page, 'review').click();
+	await part(page, 'send').click();
+	await expect(part(page, 'result')).toContainText('Saved for later');
+	const { usage = 0 } = await page.evaluate(() => navigator.storage.estimate());
+	expect(usage).toBeLessThan(2 * picture.length);
+});
+
 test('of a draft too large for the storage the text survives a reload', async ({ page }) => {
 	await open(page);
 	await page.evaluate(() => sessionStorage.setItem('host', 'x'.repeat(4_000_000)));
@@ -215,7 +251,11 @@ for (const [name, options, prepare] of [
 		await page.addInitScript(prepare);
 		await start(page, options);
 		await sendComment(page, 'keep me here');
-		await expect(part(page, 'error')).toHaveText('Sending failed. Please try again.');
+		await expect(part(page, 'error')).toHaveText(
+			options === '{}'
+				? 'Sending failed, and your feedback could not be saved on this device. Keep this page open and try again.'
+				: 'Sending failed. Please try again.',
+		);
 		await expect(part(page, 'launcher-count')).toHaveCount(0);
 		await part(page, 'back').click();
 		await expect(part(page, 'comment')).toHaveValue('keep me here');

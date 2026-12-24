@@ -34,6 +34,8 @@ export const LABELS = {
 	refusedTitle: 'Not sent',
 	kept: 'Your feedback stays on this device and is tried again from time to time.',
 	failed: 'Sending failed. Please try again.',
+	notSaved:
+		'Sending failed, and your feedback could not be saved on this device. Keep this page open and try again.',
 	rejected: "This app can't send feedback right now.",
 	blocked: 'This feedback cannot be sent from this page.',
 	shotFailed: 'The screenshot could not be taken.',
@@ -172,6 +174,8 @@ export const LABELS_FR: Record<Key, string> = {
 	refusedTitle: 'Non envoyé',
 	kept: 'Votre retour reste sur cet appareil et sera réessayé de temps en temps.',
 	failed: "L'envoi a échoué. Veuillez réessayer.",
+	notSaved:
+		"L'envoi a échoué, et votre retour n'a pas pu être enregistré sur cet appareil. Gardez cette page ouverte et réessayez.",
 	rejected: 'Cette application ne peut pas envoyer de retour pour le moment.',
 	blocked: 'Ce retour ne peut pas être envoyé depuis cette page.',
 	shotFailed: "La capture d'écran n'a pas pu être prise.",

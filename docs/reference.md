@@ -356,7 +356,8 @@ x-hmm-key: <projectKey>
   server has taken it or the user discards it. No number of failures and no age removes it, and a
   reload while it is being sent loses nothing: it is sent again with the same `id`, so a server
   should answer a known `id` with `2xx`. Its images take nothing from the page's `localStorage`.
-  At most twenty reports wait; without room or without IndexedDB the report stays in the panel.
+  At most twenty reports wait, each up to about 7 MB with its images. Without room or without
+  IndexedDB the report stays in the panel, which then says that it is not saved (`notSaved`).
 - `408`, `429`, `5xx`, network errors and no answer within three minutes are failures: the panel
   says the report is saved and not sent yet. Saved reports are retried on page load, every 30 s
   doubling up to 15 min while the page is open (or later if the server sends `Retry-After`), when
