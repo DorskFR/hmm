@@ -39,7 +39,18 @@ export function loadDraft(storage: Storage | null, key: string): Draft {
 	return emptyDraft();
 }
 
-/** Best effort: a draft too large for the storage quota stays in memory only. */
+/** What is left of a draft without its images. */
+const textOf = ({ comment, items }: Draft): Draft => ({
+	comment,
+	items: items.flatMap((item) => {
+		if (item.type !== 'element') return [];
+		const { attachment: _, ...rest } = item;
+		return [rest];
+	}),
+	attachments: [],
+});
+
+/** Best effort: of a draft too large for the storage quota only the text is stored. */
 export function saveDraft(storage: Storage | null, key: string, draft: Draft) {
 	try {
 		if (isEmpty(draft)) storage?.removeItem(key);
@@ -47,6 +58,8 @@ export function saveDraft(storage: Storage | null, key: string, draft: Draft) {
 	} catch {
 		try {
 			storage?.removeItem(key);
+			const text = textOf(draft);
+			if (!isEmpty(text)) storage?.setItem(key, JSON.stringify(text));
 		} catch {}
 	}
 }

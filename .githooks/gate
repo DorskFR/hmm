@@ -2,4 +2,13 @@
 # By hand: `gate-once -- .githooks/gate`, then the push skips it.
 set -e
 npm run check
-npm test
+npm run build
+part() {
+	HMM_TEST_PORT=419$1 npx playwright test --fully-parallel --shard="$1/3" --output="test-results/$1"
+}
+part 1 & one=$!
+part 2 & two=$!
+part 3 & three=$!
+failed=0
+for pid in $one $two $three; do wait "$pid" || failed=1; done
+exit $failed

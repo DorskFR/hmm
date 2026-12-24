@@ -1,5 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
+/** Its own port per run, so that parts of the suite can run side by side. */
+const origin = `http://localhost:${process.env.HMM_TEST_PORT ?? 4188}`;
+
 export default defineConfig({
 	forbidOnly: !!process.env.CI,
 	retries: process.env.CI ? 1 : 0,
@@ -15,13 +18,13 @@ export default defineConfig({
 			use: {
 				browserName: 'chromium',
 				viewport: { width: 1280, height: 800 },
-				baseURL: 'http://localhost:4188',
+				baseURL: origin,
 			},
 		},
 	],
 	webServer: {
-		command: 'node demo/serve.mjs 4188',
-		url: 'http://localhost:4188/',
+		command: `node demo/serve.mjs ${new URL(origin).port}`,
+		url: `${origin}/`,
 		reuseExistingServer: !process.env.CI,
 	},
 });

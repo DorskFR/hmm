@@ -10,14 +10,14 @@ import {
 	failureOf,
 	flush,
 	httpTransport,
-	MAX_500_ATTEMPTS,
-	MAX_AGE,
-	MAX_ATTEMPTS,
 	nextDue,
 	OUTBOX_MAX,
 	type Pending,
 	readOutbox,
+	refusedBackoff,
+	reserve,
 	retryAfterOf,
+	SEND_LEASE,
 	SendError,
 } from '../../src/transport.ts';
 import { sample } from './fixture.ts';
@@ -178,46 +178,54 @@ test('a stuck entry does not block the ones behind it', async () => {
 	expect((await readOutbox(store)).map((e) => e.envelope.id)).toEqual(['stuck']);
 });
 
-test('a permanent rejection is reported as rejected, not sent', async () => {
+test('a refused report is reported as rejected, kept, and tried again more slowly', async () => {
 	const store = memory();
-	await enqueue(store, report('a'));
-	const outcomes = await flush(store, async () => {
-		throw new SendError('the server answered 400: bad', false, { status: 400, detail: 'bad' });
-	});
-	expect(outcomes).toEqual([
-		{ state: 'rejected', envelope: report('a'), error: { status: 400, message: 'bad' } },
-	]);
-	expect(store.entries.size).toBe(0);
-});
-
-test('entries give up after the attempt limit, sooner for a plain 500', async () => {
-	const store = memory();
-	await enqueue(store, report('a'));
-	await enqueue(store, report('b'));
-	const fail = async (e: Envelope) => {
-		throw e.id === 'a'
-			? new SendError('x', true, { status: 500 })
-			: new SendError('x', true, { status: 503 });
+	await enqueue(store, report('a'), undefined, 0);
+	const refuse = async () => {
+		throw new SendError('the server answered 507', false, { status: 507, detail: 'full' });
 	};
-	const states: Record<string, number> = {};
-	for (let i = 0; i < MAX_ATTEMPTS; i++) {
-		for (const o of await flush(store, fail, { force: true })) states[o.envelope.id] = i + 1;
-	}
-	expect(states).toEqual({ a: MAX_500_ATTEMPTS, b: MAX_ATTEMPTS });
+	const error = { status: 507, message: 'full' };
+	expect(await flush(store, refuse, { now: () => 0 })).toEqual([
+		{ state: 'rejected', envelope: report('a'), error },
+	]);
+	const [kept] = await readOutbox(store);
+	expect(kept).toMatchObject({ envelope: report('a'), refused: true, attempts: 1, error });
+	expect(kept?.nextAt).toBe(refusedBackoff(1));
+
+	const outcomes = await flush(store, async () => {}, { now: () => refusedBackoff(1) });
+	expect(outcomes.map((o) => o.state)).toEqual(['sent']);
 	expect(store.entries.size).toBe(0);
 });
 
-test('entries older than the maximum age expire without being sent', async () => {
+test('no number of failures and no age removes a report', async () => {
 	const store = memory();
-	await enqueue(store, report('a'), new SendError('down', true), 0);
-	let calls = 0;
-	const outcomes = await flush(store, async () => void calls++, {
-		now: () => MAX_AGE + 1,
-		force: true,
-	});
-	expect(outcomes.map((o) => o.state)).toEqual(['expired']);
-	expect(calls).toBe(0);
-	expect(store.entries.size).toBe(0);
+	for (const id of ['500', '503', '400', 'network']) await enqueue(store, report(id), undefined, 0);
+	const fail = async (e: Envelope) => {
+		if (e.id === 'network') throw new TypeError('Failed to fetch');
+		const status = Number(e.id);
+		throw new SendError('x', status >= 500, { status });
+	};
+	const DAY = 86_400_000;
+	for (let day = 0; day < 40; day++)
+		await flush(store, fail, { force: true, now: () => day * DAY });
+	const kept = await readOutbox(store);
+	expect(kept.map((e) => e.attempts)).toEqual([40, 40, 40, 40]);
+	expect(kept.every((e) => (e.nextAt ?? 0) <= 40 * DAY)).toBe(true);
+
+	const outcomes = await flush(store, async () => {}, { now: () => 40 * DAY });
+	expect(outcomes.map((o) => o.state)).toEqual(['sent', 'sent', 'sent', 'sent']);
+});
+
+test('a report is stored before its first send, and left to that send for a while', async () => {
+	const store = memory();
+	expect(await reserve(store, report('a'), 0)).toBe(true);
+	const seen: string[] = [];
+	const send = async (e: Envelope) => void seen.push(e.id);
+	await flush(store, send, { now: () => SEND_LEASE - 1 });
+	await flush(store, send, { now: () => 1, force: true, except: 'a' });
+	expect(seen).toEqual([]);
+	await flush(store, send, { now: () => SEND_LEASE });
+	expect(seen).toEqual(['a']);
 });
 
 test('one entry can be retried or discarded on its own', async () => {
@@ -321,6 +329,17 @@ test.describe('httpTransport', () => {
 			credentials: 'omit',
 			headers: { 'x-hmm-key': 'app' },
 		});
+	});
+
+	test('a web page answered with 200 is not a delivery', async () => {
+		globalThis.fetch = (async () =>
+			new Response('<!doctype html><title>Sign in</title>', {
+				status: 200,
+				headers: { 'content-type': 'text/html; charset=utf-8' },
+			})) as typeof fetch;
+		const err = await httpTransport('https://hmm.test', 'app')(sample()).catch((e) => e);
+		expect(err).toBeInstanceOf(SendError);
+		expect(err).toMatchObject({ retryable: true, status: 200 });
 	});
 
 	test('a permanent rejection carries the status and the server message', async () => {

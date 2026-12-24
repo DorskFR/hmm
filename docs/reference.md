@@ -204,7 +204,7 @@ recently mounted panel. `bind:open` on `<Hmm>` keeps working too.
 |---|---|---|
 | `projectKey` | `string` | Required. Public identifier of the project, sent with every report. Letters, digits, `.`, `_` and `-`. |
 | `endpoint` | `string` | Base URL of the ingest server. Required unless `transport` is set. |
-| `transport` | `(envelope) => Promise<void>` | Replaces the HTTP POST, for hosts that relay reports through their own backend. Throw an error with `retryable: false` (for example a `SendError`) to mark a permanent failure; the user then sees the `rejected` label. |
+| `transport` | `(envelope) => Promise<void>` | Replaces the HTTP POST, for hosts that relay reports through their own backend. Throw an error with `retryable: false` (for example a `SendError`) to mark a refusal; the user then sees the `rejected` label, and the report is tried again less often. |
 | `context` | `() => object` | Extra data added to every report. May be async. Prefer the keys `appVersion`, `serverVersion` and `route` (the route id or pattern, not the full path), so reports from different apps can be compared. |
 | `beforeSend` | `(envelope) => envelope \| null` | Change a report, or drop it by returning `null`. Runs before the review, so the user sees the result. |
 | `launcher` | `false \| Launcher` | How the panel is opened; see [Launchers](#launchers). `false` leaves it to `HmmTrigger`, `hmm.open()` or `bind:open`. |
@@ -349,25 +349,31 @@ x-hmm-key: <projectKey>
 <envelope>
 ```
 
-- Any `2xx` answer counts as delivered. The panel then shows "Thanks!" and closes after 3 s,
+- Any `2xx` answer counts as delivered, except an HTML page: that comes from a gateway or a sign-in
+  page in front of the server, and is retried. The panel then shows "Thanks!" and closes after 3 s,
   unless the pointer moves over it or focus is inside it.
-- `408`, `429`, `5xx` and network errors are retried: the report is stored in IndexedDB
-  (database `hmm`) with its last error and attempt count, so its images take nothing from the
-  page's `localStorage`. At most five reports wait. Without IndexedDB the report stays in the panel.
-  They are retried on page load, every 30 s doubling up to 15 min while the page is open (or
-  later if the server sends `Retry-After`), when the tab becomes visible again and when the
-  browser comes back online. One failing report never holds back the others.
-- `501`, `505`, `507` (such as a full storage budget) and `508` are permanent. A plain `500` gets
-  three tries, anything else retryable ten, and a saved report is dropped after seven days.
-- Any other `4xx` is a permanent failure. The user is told the app can't send feedback (the
-  `rejected` label) and keeps the draft. The console gets the status and the `error` field of a
-  JSON answer such as `{ "error": "unknown project" }`, with the project key and the page origin.
-  `httpTransport` throws a `SendError` with `retryable`, `status`, `detail` (that `error` text),
-  `network` (no response at all, for example blocked by the page's Content-Security-Policy) and
-  `retryAfter`.
+- A report is stored in IndexedDB (database `hmm`) before it is sent, and removed only when the
+  server has taken it or the user discards it. No number of failures and no age removes it, and a
+  reload while it is being sent loses nothing: it is sent again with the same `id`, so a server
+  should answer a known `id` with `2xx`. Its images take nothing from the page's `localStorage`.
+  At most twenty reports wait, each up to about 7 MB with its images. Without room or without
+  IndexedDB the report stays in the panel, which then says that it is not saved (`notSaved`).
+- `408`, `429`, `5xx`, network errors and no answer within three minutes are failures: the panel
+  says the report is saved and not sent yet. Saved reports are retried on page load, every 30 s
+  doubling up to 15 min while the page is open (or later if the server sends `Retry-After`), when
+  the tab becomes visible again and when the browser comes back online. One failing report never
+  holds back the others.
+- `501`, `505`, `507` (such as a full storage budget), `508` and any other `4xx` are refusals. The
+  user is told the app can't send feedback (the `rejected` label) and that the report stays on the
+  device (`kept`); it is tried again after an hour, doubling up to a day. After a `413` the report
+  goes back to the draft instead, to remove an image. The console gets the status and the `error`
+  field of a JSON answer such as `{ "error": "unknown project" }`, with the project key and the
+  page origin. `httpTransport` throws a `SendError` with `retryable`, `status`, `detail` (that
+  `error` text), `network` (no response at all, for example blocked by the page's
+  Content-Security-Policy) and `retryAfter`.
 - The launcher shows how many reports are waiting. "Recent reports" in the panel lists them with
   their error, attempts and next try, with retry and discard buttons, followed by what this page
-  sent, was refused or gave up on. That history lives in memory only.
+  sent or was refused. That history lives in memory only.
 - The server must answer the CORS preflight and allow the `content-type` and `x-hmm-key` headers.
 - No cookies or credentials are sent.
 

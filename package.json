@@ -1,6 +1,6 @@
 {
 	"name": "@dorsk/hmm",
-	"version": "0.15.0",
+	"version": "0.16.0",
 	"description": "Feedback panel for Svelte 5 apps built on tsumikit: pick an element, comment, attach a screenshot, review, send.",
 	"type": "module",
 	"license": "MIT",

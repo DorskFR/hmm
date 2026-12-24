@@ -29,8 +29,13 @@ export const LABELS = {
 	sentTitle: 'Thanks!',
 	sent: 'Your feedback was sent.',
 	queuedTitle: 'Saved for later',
-	queued: 'The connection failed. Your feedback is saved and will be sent automatically.',
+	queued:
+		'Your feedback could not be sent yet. It is saved on this device and will be sent automatically while this app is open.',
+	refusedTitle: 'Not sent',
+	kept: 'Your feedback stays on this device and is tried again from time to time.',
 	failed: 'Sending failed. Please try again.',
+	notSaved:
+		'Sending failed, and your feedback could not be saved on this device. Keep this page open and try again.',
 	rejected: "This app can't send feedback right now.",
 	blocked: 'This feedback cannot be sent from this page.',
 	shotFailed: 'The screenshot could not be taken.',
@@ -53,12 +58,11 @@ export const LABELS = {
 	lastTry: 'Last try {time}',
 	nextTry: 'Next try {time}',
 	errorNetwork:
-		"The request never reached the server. The page's Content-Security-Policy, a browser extension or the network may be blocking it.",
+		"No answer came back. The server may be down, or the network, a browser extension or the page's Content-Security-Policy may be blocking the request.",
 	errorStatus: 'The server answered {status}.',
 	stateSent: 'Sent',
 	stateRejected: 'Rejected',
 	statePending: 'Waiting',
-	stateExpired: 'Gave up',
 	stateDiscarded: 'Discarded',
 	sentLater: 'A saved report was sent.',
 	moveHint: 'Drag it, or press Alt and an arrow key, to move it. Double-click puts it back.',
@@ -165,8 +169,13 @@ export const LABELS_FR: Record<Key, string> = {
 	sentTitle: 'Merci !',
 	sent: 'Votre retour a été envoyé.',
 	queuedTitle: 'Enregistré pour plus tard',
-	queued: 'La connexion a échoué. Votre retour est enregistré et sera envoyé automatiquement.',
+	queued:
+		"Votre retour n'a pas encore pu être envoyé. Il est enregistré sur cet appareil et sera envoyé automatiquement tant que cette application est ouverte.",
+	refusedTitle: 'Non envoyé',
+	kept: 'Votre retour reste sur cet appareil et sera réessayé de temps en temps.',
 	failed: "L'envoi a échoué. Veuillez réessayer.",
+	notSaved:
+		"L'envoi a échoué, et votre retour n'a pas pu être enregistré sur cet appareil. Gardez cette page ouverte et réessayez.",
 	rejected: 'Cette application ne peut pas envoyer de retour pour le moment.',
 	blocked: 'Ce retour ne peut pas être envoyé depuis cette page.',
 	shotFailed: "La capture d'écran n'a pas pu être prise.",
@@ -189,12 +198,11 @@ export const LABELS_FR: Record<Key, string> = {
 	lastTry: 'Dernier essai {time}',
 	nextTry: 'Prochain essai {time}',
 	errorNetwork:
-		"La requête n'a jamais atteint le serveur. La Content-Security-Policy de la page, une extension du navigateur ou le réseau la bloque peut-être.",
+		'Aucune réponse. Le serveur est peut-être arrêté, ou le réseau, une extension du navigateur ou la Content-Security-Policy de la page bloque la requête.',
 	errorStatus: 'Le serveur a répondu {status}.',
 	stateSent: 'Envoyé',
 	stateRejected: 'Refusé',
 	statePending: 'En attente',
-	stateExpired: 'Abandonné',
 	stateDiscarded: 'Supprimé',
 	sentLater: 'Un retour enregistré a été envoyé.',
 	moveHint:

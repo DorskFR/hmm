@@ -57,13 +57,14 @@
 		adoptLegacy,
 		BACKOFF_CAP,
 		discard as discardPending,
-		enqueue,
 		failureOf,
 		flush,
 		isRetryable,
 		nextDue,
 		type Pending,
+		postpone,
 		readOutbox,
+		reserve,
 		type SendFailure,
 	} from './transport.ts';
 	import { VERSION } from './version.ts';
@@ -119,6 +120,7 @@
 	let opener: HTMLElement | null = null;
 	const EDGE_MARGIN = 16;
 	const AUTO_CLOSE_MS = 3000;
+	const STORE_WAIT_MS = 3000;
 	let session: Storage | null = null;
 	let local: Storage | null = null;
 	let store: OutboxStore | null = null;
@@ -131,7 +133,9 @@
 	let busy = $state<'' | 'capture' | 'send'>('');
 	let error = $state('');
 	let message = $state('');
-	let delivered = $state(true);
+	let result = $state<'sent' | 'saved' | 'refused'>('sent');
+	const delivered = $derived(result === 'sent');
+	let sending = $state<string | null>(null);
 	let holding = $state(false);
 	let pending = $state.raw<Envelope | null>(null);
 	let picking = $state(false);
@@ -144,11 +148,12 @@
 		at: number;
 		excerpt: string;
 		attachments: number;
-		state: 'sent' | 'rejected' | 'expired' | 'pending' | 'discarded';
+		state: 'sent' | 'rejected' | 'pending' | 'discarded';
 		error?: SendFailure;
 	};
 	let outbox = $state.raw<Pending[]>([]);
 	let history = $state.raw<Logged[]>([]);
+	const settled = $derived(history.filter((h) => !outbox.some((e) => e.envelope.id === h.id)));
 	let failure = $state.raw<SendFailure | null>(null);
 	let retrying = $state<string | null>(null);
 	let chain = Promise.resolve();
@@ -166,7 +171,6 @@
 		{
 			sent: { label: 'stateSent', tone: 'ok' },
 			rejected: { label: 'stateRejected', tone: 'danger' },
-			expired: { label: 'stateExpired', tone: 'danger' },
 			pending: { label: 'statePending', tone: 'warn' },
 			discarded: { label: 'stateDiscarded', tone: 'muted' },
 		};
@@ -229,11 +233,10 @@
 			const from = store;
 			const send = deliver;
 			if (!from || !send || !live) return;
-			const outcomes = await flush(from, send, options).catch(() => []);
+			const outcomes = await flush(from, send, { ...options, except: sending ?? undefined }).catch(() => []);
 			for (const { envelope, state, error } of outcomes) {
 				note(envelope, state, error);
 				if (state === 'rejected' && error) rejected(error);
-				if (state === 'expired') console.warn('[hmm] gave up on a saved report', error);
 			}
 			if (outcomes.some((o) => o.state === 'sent')) status = L.sentLater;
 			await refresh();
@@ -484,12 +487,11 @@
 		if (pending) view = 'review';
 	}
 
-	function finish(sent: boolean) {
-		busy = '';
+	function finish(outcome: typeof result) {
 		pending = null;
 		draft = emptyDraft();
-		delivered = sent;
-		message = sent ? L.sent : L.queued;
+		result = outcome;
+		message = { sent: L.sent, saved: L.queued, refused: `${L.rejected} ${L.kept}` }[outcome];
 		holding = false;
 		view = 'done';
 	}
@@ -501,35 +503,53 @@
 		);
 	}
 
+	/** A database that never answers must not hold back the send. */
+	const storedFirst = (outbox: OutboxStore, envelope: Envelope) =>
+		Promise.race([
+			reserve(outbox, envelope),
+			new Promise<false>((resolve) => setTimeout(resolve, STORE_WAIT_MS, false)),
+		]);
+
 	async function send() {
 		const envelope = pending;
 		if (!envelope || busy || !deliver) return;
 		busy = 'send';
 		error = '';
+		const from = store;
+		const saved = !!from && (await storedFirst(from, envelope));
+		if (saved) sending = envelope.id;
 		try {
 			await deliver(envelope);
+			note(envelope, 'sent');
+			finish('sent');
+			if (from) void discardPending(from, envelope.id).then(refresh);
 		} catch (err) {
-			const retryable = isRetryable(err);
-			const reason = failureOf(err);
-			if (retryable) console.warn('[hmm] sending failed', err);
-			else {
-				rejected(reason);
-				note(envelope, 'rejected', reason);
-			}
-			if (retryable && store && (await enqueue(store, envelope, err))) {
-				failure = reason;
-				note(envelope, 'pending', reason);
-				await refresh();
-				finish(false);
-			} else {
-				busy = '';
-				error = retryable ? L.failed : reason.status === 413 ? L.tooLarge : L.rejected;
-			}
+			await failedSend(envelope, err, saved ? from : null);
+			return;
+		} finally {
+			sending = null;
+			busy = '';
+		}
+		onSent?.(envelope);
+	}
+
+	async function failedSend(envelope: Envelope, err: unknown, from: OutboxStore | null) {
+		const retryable = isRetryable(err);
+		const reason = failureOf(err);
+		if (retryable) console.warn('[hmm] sending failed', err);
+		else rejected(reason);
+		const tooLarge = reason.status === 413;
+		if (from && !tooLarge) {
+			await postpone(from, envelope.id, err);
+			failure = reason;
+			note(envelope, retryable ? 'pending' : 'rejected', reason);
+			await refresh();
+			finish(retryable ? 'saved' : 'refused');
 			return;
 		}
-		note(envelope, 'sent');
-		finish(true);
-		onSent?.(envelope);
+		if (from) await discardPending(from, envelope.id);
+		if (!retryable) note(envelope, 'rejected', reason);
+		error = retryable ? (store ? L.notSaved : L.failed) : tooLarge ? L.tooLarge : L.rejected;
 	}
 
 	export function show(corner?: Corner) {
@@ -793,7 +813,8 @@
 	});
 
 	$effect(() => {
-		if (ready) saveDraft(session, draftKey, $state.snapshot(draft) as Draft);
+		// While a stored report is being sent, a reload must not bring it back as a draft too.
+		if (ready) saveDraft(session, draftKey, sending ? emptyDraft() : ($state.snapshot(draft) as Draft));
 	});
 
 	onMount(() => {
@@ -963,7 +984,7 @@
 							<EmptyState
 								icon={delivered ? 'check-circle' : 'alert-circle'}
 								tone={delivered ? 'ok' : 'warn'}
-								title={delivered ? L.sentTitle : L.queuedTitle}
+								title={{ sent: L.sentTitle, saved: L.queuedTitle, refused: L.refusedTitle }[result]}
 							>
 								{#snippet description()}<span data-id="message">{message}</span>{/snippet}
 							</EmptyState>
@@ -991,6 +1012,9 @@
 									{#each outbox as entry (entry.envelope.id)}
 										<Card padding="sm" gap="var(--sp-2)" data-id="pending">
 											<Cluster wrap={false}>
+												{#if entry.refused}
+													<Badge tone="danger" size="sm" data-id="refused">{L.stateRejected}</Badge>
+												{/if}
 												<Text truncate grow data-id="pending-excerpt">
 													{excerptOf(entry.envelope) || L.noComment}
 												</Text>
@@ -1021,10 +1045,10 @@
 									{/each}
 								</Stack>
 							{/if}
-							{#if history.length}
+							{#if settled.length}
 								<Stack gap="var(--sp-2)">
 									<Text weight="medium">{L.historyTitle}</Text>
-									{#each history as record (record.id)}
+									{#each settled as record (record.id)}
 										{@const look = STATES[record.state]}
 										<div class="logged" data-id="history" data-state={record.state}>
 											<Cluster wrap={false}>
@@ -1032,7 +1056,7 @@
 												<Text truncate grow>{record.excerpt || L.noComment}</Text>
 												<Text tone="muted" size="sm" numeric>{when(record.at)}</Text>
 											</Cluster>
-											{#if record.error && record.state !== 'pending'}
+											{#if record.error}
 												<Text as="p" tone="muted" size="sm" wrap="anywhere" data-id="history-error">
 													{failureText(record.error)}
 												</Text>
@@ -1150,7 +1174,7 @@
 										</Button>
 									{/snippet}
 								</Callout>
-							{:else if history.length}
+							{:else if settled.length}
 								<Cluster>
 									<Button
 										variant="link"
