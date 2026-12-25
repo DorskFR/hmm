@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { clamp } from '../../src/core.ts';
+import { LIMITS } from '../../src/envelope.ts';
 import { redactEnvelope, redactText, redactUrl } from '../../src/redact.ts';
 import { PNG, sample } from './fixture.ts';
 
@@ -93,6 +95,29 @@ test('drops NUL characters from every string and context key', () => {
 	const clean = redactEnvelope(envelope);
 	expect(clean.comment).toBe('ab');
 	expect(clean.context).toEqual({ key: ['xy'] });
+});
+
+test('drops the half of an emoji that was cut in two and keeps whole ones', () => {
+	const half = '😀'.slice(0, 1);
+	const envelope = sample();
+	envelope.comment = `${'a'.repeat(LIMITS.comment - 1)}😀`;
+	envelope.context = { [`k${half}`]: [`😀 x${half}`, '😀'.slice(1)] };
+	const [first] = envelope.items;
+	if (first?.type !== 'element' || !envelope.page)
+		throw new Error('the fixture lost its element or page');
+	envelope.page.title = `Shop ${half}`;
+	first.target.text = `😀 Add ${half}…`;
+	first.target.html = `<b>${half}…`;
+	first.target.attrs = { title: `Buy ${half}` };
+
+	const clean = clamp(redactEnvelope(envelope));
+
+	expect(clean.comment).toBe('a'.repeat(LIMITS.comment - 1));
+	expect(clean.context).toEqual({ k: ['😀 x', ''] });
+	expect(clean.page?.title).toBe('Shop ');
+	expect(clean.items[0]).toMatchObject({
+		target: { text: '😀 Add …', html: '<b>…', attrs: { title: 'Buy ' } },
+	});
 });
 
 test('redacts secret parameters of URLs inside text, relative and nested ones too', () => {

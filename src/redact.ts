@@ -29,8 +29,11 @@ const SECRET_FIELD_VALUE =
 
 const SECRET_PARAM = /token|key|secret|pass|code|sig|auth|session|credential/i;
 
+/** Drops what a server cannot store or parse: NUL, and halves of an emoji that was cut in two. */
+export const storable = (text: string) => text.replaceAll('\0', '').replace(/\p{Surrogate}/gu, '');
+
 export function redactText(text: string): string {
-	let out = text.replaceAll('\0', '');
+	let out = storable(text);
 	for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement);
 	return out.replace(SECRET_FIELD_VALUE, (all, head: string, value: string) =>
 		value.startsWith('[redacted') ? all : `${head}[redacted]`,
@@ -57,9 +60,7 @@ function deep(value: unknown): unknown {
 	if (typeof value === 'string') return redactText(value);
 	if (Array.isArray(value)) return value.map(deep);
 	if (typeof value === 'object' && value !== null) {
-		return Object.fromEntries(
-			Object.entries(value).map(([k, v]) => [k.replaceAll('\0', ''), deep(v)]),
-		);
+		return Object.fromEntries(Object.entries(value).map(([k, v]) => [storable(k), deep(v)]));
 	}
 	return value;
 }

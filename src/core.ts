@@ -2,6 +2,7 @@ import type { Snippet } from 'svelte';
 import { type Envelope, LIMITS } from './envelope.ts';
 import type { Labels } from './labels.ts';
 import type { Launcher } from './launcher.ts';
+import { storable } from './redact.ts';
 import { httpTransport, type Transport } from './transport.ts';
 
 export type Options = {
@@ -53,15 +54,17 @@ export function storageOf(get: () => Storage): Storage | null {
 	}
 }
 
+const cut = (text: string, max: number) => storable(text.slice(0, max));
+
 export function clamp(envelope: Envelope): Envelope {
 	return {
 		...envelope,
-		comment: envelope.comment.slice(0, LIMITS.comment),
-		page: envelope.page && { ...envelope.page, url: envelope.page.url.slice(0, LIMITS.url) },
+		comment: cut(envelope.comment, LIMITS.comment),
+		page: envelope.page && { ...envelope.page, url: cut(envelope.page.url, LIMITS.url) },
 		items: envelope.items.map((item) => ({
 			...item,
-			url: item.url.slice(0, LIMITS.url),
-			comment: item.comment.slice(0, LIMITS.comment),
+			url: cut(item.url, LIMITS.url),
+			comment: cut(item.comment, LIMITS.comment),
 		})),
 	};
 }
